@@ -1,0 +1,35 @@
+#!/bin/sh
+# Debian's power-off flag (LINUX.md fix 8): after a power-off from Debian, the next power-on (Power key) boots Debian
+# again instead of Android. A power-off clears the RAM pstore that `reboot-debian` uses, so the choice goes to storage:
+# the file var/lib/vegas/poweroff on the RESCUE root (super partition "linux", device-mapper name "linux"), whichever
+# root is running. At a power-on the chooser starts init.linux with a power-on check; init.linux reads that file
+# system on every Linux boot, deletes the flag, and boots Debian if it was there, or reboots to Android if not.
+#   poweroff-flag set     write it: run by vegas-poweroff-flag.service on the way to poweroff.target
+#   poweroff-flag show    print it (default)
+#   poweroff-flag clear   delete it: the next power-on boots Android
+# On the main root the rescue root is not mounted: `set` mounts it at /run/vegas-rr for a moment. Every failure is
+# reported and leaves no flag (the next power-on then boots Android, as before fix 8).
+set -u
+ACT=${1:-show}; F=var/lib/vegas/poweroff; MNT=/run/vegas-rr
+case "$ACT" in set|show|clear) ;; *) echo "usage: poweroff-flag [set|show|clear]" >&2; exit 2 ;; esac
+say() { echo "poweroff-flag: $*"; }
+dev=""; for d in /sys/block/dm-*; do [ "$(cat "$d/dm/name" 2>/dev/null)" = "${VEGAS_RR_DM:-linux}" ] && dev=/dev/${d##*/}; done
+[ -n "$dev" ] || { say "no device-mapper device '${VEGAS_RR_DM:-linux}' (rescue root): nothing done"; exit 1; }
+mm=$(cat "/sys/block/${dev#/dev/}/dev")
+at=$(awk -v d="$mm" '$3 == d && $4 == "/" { print $5; exit }' /proc/self/mountinfo)   # already mounted (rescue root: /)
+own=0
+if [ -z "$at" ]; then
+  [ "$ACT" = show ] && o=ro || o=noatime
+  mkdir -p "$MNT" && mount -t ext4 -o "$o" "$dev" "$MNT" || { say "cannot mount $dev: nothing done"; exit 1; }
+  at=$MNT; own=1
+fi
+p=${at%/}/$F; r=0
+case "$ACT" in
+  set)   if mkdir -p "${p%/*}" && echo "$(date '+%F %T %Z') from the $(cat /etc/vegas/root-role 2>/dev/null || echo rescue) root" > "$p" && sync; then
+           say "set ($(cat "$p")): the next power-on boots Debian"
+         else say "could not write $p: the next power-on boots Android"; r=1; fi ;;
+  clear) rm -f "$p" && sync && say "cleared: the next power-on boots Android" || r=1 ;;
+  show)  if [ -e "$p" ]; then say "set ($(cat "$p")): the next power-on boots Debian"; else say "not set"; fi ;;
+esac
+[ "$own" = 1 ] && { umount "$MNT" || { sleep 1; umount "$MNT"; } || { say "umount $MNT failed"; r=1; }; }
+exit $r

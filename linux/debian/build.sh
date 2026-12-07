@@ -68,7 +68,8 @@ if [ -n "$PUBKEY" ]; then install -d -m 700 "$R/root/.ssh"; echo "$PUBKEY" > "$R
 # by hand when needed: systemctl start serial-getty@ttyGS0 (autologin drop-in kept).
 systemctl --root="$R" enable systemd-networkd systemd-resolved ssh vegas-modules vegas-ssh-hostkeys \
   vegas-fuelgauged vegas-chargeguard.timer vegas-thermal vegas-diskgrow vegas-wifi vegas-bootok \
-  vegas-sway vegas-keys vegas-away >/dev/null   # vegas-sway: reboot with it alive verified on #5 2026-11-23 (power-off not yet)
+  vegas-sway vegas-keys vegas-away vegas-poweroff-flag >/dev/null   # vegas-sway: reboot with it alive verified on #5 2026-11-23 (power-off not yet)
+# vegas-poweroff-flag (LINUX.md fix 8): runs only on the way to poweroff.target, so the next power-on boots Debian
 # vegas-keys (screen UI key daemon) and vegas-away (Away's SSH rules, only while /etc/vegas/away exists) run on the
 # main root only / when needed through their Conditions
 # networkd-wait-online: no network at boot is normal. systemd-pstore: it would move + unlink /sys/fs/pstore, which

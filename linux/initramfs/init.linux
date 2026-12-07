@@ -4,6 +4,9 @@
 #  2. lpmap: linux (rw), vendor_a, vendor_dlkm_a, system_a (ro) from super's LP metadata
 #  3. linux has ext4 label vegas-root + /etc/vegas-linux-root -> USB gadget, mount, switch_root to Debian systemd
 #     otherwise -> rescue: USB gadget + telnet/serial shell; after 10 min (unless /stay) plain reboot = Android
+#  Power-on check (/power_on_check from the chooser, LINUX.md fix 8): Debian only if the rescue root holds Debian's
+#     power-off flag (var/lib/vegas/poweroff); otherwise, and on any error before that, log the hand-back line and
+#     reboot at once (the chooser then boots Android). Every Linux boot deletes the flag (one power-on).
 # Never touches misc, NV partitions or userdata. Logs "<3>linux: ..." to kmsg (pstore after the next boot).
 B=/linux/busybox
 $B mkdir -p /linux/bin /tmp /run /config /newroot
@@ -57,8 +60,15 @@ gadget() {
   log "gadget bound to $UDC"
 }
 
+# ---- back to Android: a plain restart. The chooser reads this boot's console from pstore on the next boot. ----
+to_android() { log "$*"; sync; reboot -f; sleep 10; reboot -f; }
+# Power-on check without a flag: the chooser sees the words "power-on check: no Debian power-off flag" (with the
+# "linux: " prefix) in pstore and boots Android with no key window. Nothing else may log them.
+handback() { to_android "power-on check: no Debian power-off flag$*"; }
+
 # ---- rescue: shells + timed reboot to Android ----
 rescue() {
+  [ -e /power_on_check ] && to_android "power-on check failed ($*): reboot (Android)"   # an Android power-on: no shell
   log "RESCUE: $*"
   [ -s /tmp/insmod.fail ] && while read -r l; do log "insmod failed: $l"; done < /tmp/insmod.fail
   ( sleep 600; [ -e /stay ] || { log "rescue timeout -> reboot (Android)"; sync; reboot -f; } ) &
@@ -94,7 +104,19 @@ sblabel() { [ "$(dd if="$1" bs=1 skip=1080 count=2 2>/dev/null | hexdump -e '2/1
 ROOTDEV=/dev/mapper/linux
 mount -t ext4 -o ro /dev/mapper/linux /newroot || rescue "mount linux (read-only) failed"
 VCONF=""; [ -r /newroot/etc/vegas/vegasdisk.conf ] && VCONF=$(cat /newroot/etc/vegas/vegasdisk.conf)
+# Debian's power-off flag (LINUX.md fix 8): vegas-poweroff-flag.service writes it on the rescue root at a power-off,
+# whichever root ran. Any Linux boot deletes it, so it answers one power-on only.
+PFLAG=/newroot/var/lib/vegas/poweroff; PF=""
+[ -e "$PFLAG" ] && { PF=$(head -c 120 "$PFLAG" | tr -cd 'A-Za-z0-9 :._+-'); PF=${PF:-set}; }
 umount /newroot
+if [ -n "$PF" ]; then
+  if mount -t ext4 -o noatime /dev/mapper/linux /newroot; then rm -f "$PFLAG"; sync; umount /newroot; log "power-off flag found and deleted ($PF)"
+  else log "power-off flag found ($PF) but not deleted: mount read-write failed"; fi
+fi
+if [ -e /power_on_check ]; then
+  [ -n "$PF" ] || handback " -> reboot (Android)"
+  rm -f /power_on_check; log "power-on: Debian was powered off last: Debian"
+fi
 if [ -e /force_rescue ]; then log "Vol-up held 2 s at the chooser: rescue root (main root not mapped)"
 elif [ -z "$VCONF" ]; then log "no /etc/vegas/vegasdisk.conf on the rescue root: rescue root"
 else

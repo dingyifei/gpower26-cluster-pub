@@ -1032,7 +1032,7 @@ st_deb_update() {  # no token: writes only Debian's booted root
   fi
   # vegas-keys/vegas-away: screen UI key daemon and Away's boot rules (main root only through their Conditions)
   ssh_deb 'chmod 755 /usr/lib/vegas/*; systemctl daemon-reload
-    systemctl enable vegas-thermal vegas-diskgrow vegas-fuelgauged vegas-chargeguard.timer vegas-wifi vegas-bootok vegas-sway vegas-keys vegas-away 2>&1 | grep -v "^Created" || true
+    systemctl enable vegas-thermal vegas-diskgrow vegas-fuelgauged vegas-chargeguard.timer vegas-wifi vegas-bootok vegas-sway vegas-keys vegas-away vegas-poweroff-flag 2>&1 | grep -v "^Created" || true
     systemctl disable serial-getty@ttyGS0 wpa_supplicant@wlan0 2>/dev/null || true; systemctl --failed --no-legend'
   info "sway config, vegas-keys and the screen session take effect at the next boot (never swaymsg reload, D10)"
   # the chooser's boot-failure counter needs vegas-bootok on the MAIN root (state-e/root-on refuse to flash without it)
