@@ -1,6 +1,9 @@
 [Unit]
 Description=Grow the main root ext4 to the size of its vegasdisk (after datadisk-grow added pieces in Android)
 ConditionPathExists=/dev/mapper/vegas-disk
+# main root only (root-role): on a rescue boot init.linux leaves vegas-disk mapped but unmounted, and an offline
+# resize2fs refuses ("Please run 'e2fsck -f' first", failed unit; seen 2026-11-27 after reboot-rescue)
+ConditionPathExists=/etc/vegas/root-role
 After=local-fs.target
 
 [Service]

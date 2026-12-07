@@ -43,6 +43,10 @@ PKGS+=,firefox-esr
 KR=(); [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] && KR=(--keyring=/usr/share/keyrings/debian-archive-keyring.gpg)
 mmdebstrap --variant=minbase --architectures=arm64 "${KR[@]}" --include="$PKGS" trixie "$R" http://deb.debian.org/debian
 
+# systemd's postinst links /etc/default/locale -> ../locale.conf. cp -a writes the overlay's file through that link
+# only if ../locale.conf already exists, and it walks the overlay in on-disk directory order: a fresh git clone lists
+# etc/default first and the copy stopped ("not writing through dangling symlink", 2026-11-27). Copy the target first.
+cp -a "$HERE/overlay/etc/locale.conf" "$R/etc/locale.conf"
 cp -a "$HERE/overlay/." "$R/"
 find "$R/usr/lib/vegas" "$R/usr/local" -name __pycache__ -prune -exec rm -rf {} +   # test leftovers (gitignored)
 chown -R root:root "$R/etc" "$R/usr/lib/vegas" "$R/usr/local"
