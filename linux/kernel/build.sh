@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build the vegas GKI kernel (ACK android13-5.15 @ 9b2308ac0ad6) in the OrbStack x86_64 VM.
+# Build the vegas GKI kernel (ACK android13-5.15 @ 9b2308ac0ad6) natively on an x86_64 Linux computer (Google's
+# prebuilt clang r450784e is x86_64-only; the Mac setup ran this in an OrbStack x86_64 VM).
 #
 #   linux/kernel/build.sh stock   # gki_defconfig only: control build, must reproduce config.stock
 #   linux/kernel/build.sh b       # + fragment.config: route B kernel
 #
 # Expects ~/ack (repo checkout of kernel/manifest common-android13-5.15-2025-05, with common/ at the tag
-# android13-5.15-2025-05_r14 and prebuilts/clang/host/linux-x86/clang-r450784e). Build tree stays in the VM
-# (~/kout/<variant>); results are copied to linux/work/kernel/<variant>/.
+# android13-5.15-2025-05_r14 and prebuilts/clang/host/linux-x86/clang-r450784e). Build tree in
+# ~/kout/<variant>; results are copied to linux/work/kernel/<variant>/.
 set -Eeuo pipefail
 VARIANT=${1:?usage: build.sh stock|b}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -32,8 +33,9 @@ if [ "$VARIANT" = b ]; then
   for o in DEVTMPFS FHANDLE AUTOFS_FS; do grep -q "^CONFIG_$o=y" "$OUT/.config" || { echo "CONFIG_$o did not stick" >&2; exit 1; }; done
 fi
 
-# Config drift report vs the stock embedded config (ignore toolchain/version lines)
-filt() { grep -vE '^(CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|PAHOLE_VERSION|GCC_VERSION)|#)' "$1" | grep -v '^$' | sort; }
+# Config drift report vs the stock embedded config (ignore toolchain/version lines). Byte order (LC_ALL=C): with a
+# desktop locale, sort reported CONFIG_ELF_CORE as moved in an identical config.
+filt() { grep -vE '^(CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|PAHOLE_VERSION|GCC_VERSION)|#)' "$1" | grep -v '^$' | LC_ALL=C sort; }
 diff <(filt "$STOCK") <(filt "$OUT/.config") > "$DEST/config.diff" || true
 echo "config lines differing from stock: $(grep -c '^[<>]' "$DEST/config.diff" || true)  (see $DEST/config.diff)"
 

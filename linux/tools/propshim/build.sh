@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build linux/work/propshim/libpropshim.so (aarch64, -nostdlib) in the amd64 build VM:
-#   orb -m vegas-kbuild linux/tools/propshim/build.sh <serial>
+#   linux/tools/propshim/build.sh <serial>          (natively: gcc-aarch64-linux-gnu cross compiler)
 # The property table comes from logs/<serial>/linux_b/p2/capture2/props.txt (scripts/linux_b.sh --only android-capture).
 set -Eeuo pipefail
 SERIAL=${1:?serial of the phone whose props.txt was captured}

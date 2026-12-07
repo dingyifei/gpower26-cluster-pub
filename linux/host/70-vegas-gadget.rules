@@ -1,0 +1,9 @@
+# Linux port: keep ModemManager away from the phone's USB gadget (Linux Foundation 1d6b:0104, product "vegas Debian"
+# from init.linux, "route-B probe" from the part-1 probe initramfs). Its ACM port is a root shell on the phone, and
+# ModemManager probes new ACM ports by sending AT commands to them. (macOS has no ModemManager.)
+#
+# Install:  sudo install -m 644 linux/host/70-vegas-gadget.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+ACTION!="add|change", GOTO="vegas_gadget_end"
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="vegas Debian", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="route-B probe", ENV{ID_MM_DEVICE_IGNORE}="1"
+LABEL="vegas_gadget_end"

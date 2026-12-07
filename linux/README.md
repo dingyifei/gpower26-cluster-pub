@@ -1,5 +1,8 @@
 # Linux route B on vegas: rebuilt GKI kernel + stock vendor modules
 
+> Linux port: run the "Mac" steps on this Linux computer and the VM steps natively or in `linux/host/vegas-deb.sh`;
+> see [../LINUX.md](../LINUX.md).
+
 Part 1 takes one expendable phone to "the rebuilt kernel boots Android, and a Linux initramfs gives a USB shell
 on it". The research and every rule behind this is `docs/linux-on-vegas.md` (sections 2.4, 3.4, 6 and 7.2). Debian
 root, Wi-Fi and dual boot by swapping `init_boot_a` are part 2.

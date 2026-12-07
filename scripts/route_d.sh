@@ -51,17 +51,17 @@ echo "######## route_d $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-} mo
 
 PH="$ROOT/scripts/phone.sh"
 slot() { local s; s=$(gprop ro.boot.slot_suffix 2>/dev/null); echo "${s#_}"; }
-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+img_sha() { sha256sum "$1" | awk '{print $1}'; }
 
 # ---------------- stages ----------------
 st_preflight() {
   STAGE preflight "files + tools"
-  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | shasum -a 256 -c -) \
+  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | sha256sum -c -) \
     || die "tools/locked images missing or hash mismatch (see tools/locked/README.md)"
   ls "$ROOT"/tools/root-apks/KernelSU_v3.3.1_*.apk "$ROOT"/tools/root-apks/DFRoot_*.apk >/dev/null 2>&1 \
     || die "tools/root-apks/ not populated (KernelSU + DFRoot; see its README)"
   [[ -x "$ROOT/.venv/bin/python" ]] || die ".venv missing (uia.py needs it)"
-  command -v sqlite3 >/dev/null || die "sqlite3 missing on the Mac (home-clear)"
+  command -v sqlite3 >/dev/null || die "sqlite3 missing on this computer (sudo apt install sqlite3; home-clear)"
   in_adb || in_fastboot || die "$S not attached (boot it into fastboot: hold Vol-down while powering on)"
   STAGE_DONE
 }
@@ -142,12 +142,12 @@ st_verify_flash() {
   STAGE verify-flash "read back lk$( ((MODEM)) && echo ' + modem') from the live partitions"
   is_root || die "needs root (run stage root)"
   local s n want got full; s=$(slot)
-  n=$(stat -f %z "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
+  n=$(stat -c %s "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
   [[ "$got" == "$want" ]] || die "lk_$s first $n B = $got (want $want)"
   full=$(rsh "sha256sum /dev/block/by-name/lk_$s" | awk '{print $1}')
   pass "lk_$s = lk-moto2026.img; full partition ${full:0:12}… $([[ $full == "$LK_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"
   if ((MODEM)); then
-    n=$(stat -f %z "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
+    n=$(stat -c %s "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
     [[ "$got" == "$want" ]] || die "md1img_$s first $n B = $got (want $want)"
     full=$(rsh "sha256sum /dev/block/by-name/md1img_$s" | awk '{print $1}')
     pass "md1img_$s = md1img-unlock.img; full ${full:0:12}… $([[ $full == "$MD_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"

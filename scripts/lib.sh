@@ -35,7 +35,7 @@ fbv()  {
 }
 is_root() { [[ "$(ash id 2>/dev/null)" == *uid=0* ]]; }
 in_adb() { adb devices | awk 'NR>1 && $2=="device"{print $1}' | grep -qx "$S"; }
-# Concurrent `fastboot devices` calls on macOS can miss a phone (USB claim race, seen 2026-11-20): retry before "no".
+# Concurrent `fastboot devices` calls can miss a phone (USB claim race, seen on macOS 2026-11-20): retry before "no".
 in_fastboot() {
   local i; for i in 1 2 3 4 5; do
     fastboot devices 2>/dev/null | awk '{print $1}' | grep -qx "$S" && return 0

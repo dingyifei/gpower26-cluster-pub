@@ -1,6 +1,9 @@
 #!/bin/bash
-# Offline test of vegasdisk on real f2fs in the arm64 VM (needs f2fs-tools, dmsetup):
-#   orb -m vegas-deb sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk
+# Offline test of vegasdisk on real f2fs (needs root, f2fs-tools, dmsetup, the f2fs kernel module). On Linux, natively
+# with a vegasdisk built for this computer (the C is portable; the Mac setup used the arm64 VM):
+#   gcc -static -Os -Wall -Wno-format-truncation -o linux/work/vegasdisk.host linux/tools/vegasdisk.c
+#   sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk.host
+# or with the arm64 binary in the chroot: linux/host/vegas-deb.sh sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk
 # Stack like the phone: loop (raw "userdata") -> dm-linear offset 0 (stands in for default-key) -> f2fs.
 set -Eeuo pipefail
 VD=$(realpath "${1:?path to the arm64 vegasdisk}")

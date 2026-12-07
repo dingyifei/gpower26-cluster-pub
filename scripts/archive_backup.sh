@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${1:-$(ls -dt "$ROOT"/vegas-freedom/backups/stock_* 2>/dev/null | head -1)}"
 [ -d "$SRC" ] || { echo "No dump dir found. Pass one explicitly." >&2; exit 1; }
 [ -f "$SRC/SHA256SUMS" ] || { echo "Dump has no SHA256SUMS (incomplete?): $SRC" >&2; exit 1; }
-command -v zstd >/dev/null || { echo "zstd not installed (brew install zstd)" >&2; exit 1; }
+command -v zstd >/dev/null || { echo "zstd not installed (sudo apt install zstd)" >&2; exit 1; }
 gp() { sed -n "s/^\[$1\]: \[\(.*\)\]/\1/p" "$SRC/getprop.txt" 2>/dev/null; }
 SERIAL="$(gp ro.serialno)";        SERIAL="${SERIAL:-unknown}"
 BUILD="$(gp ro.build.display.id)"; BUILD="${BUILD:-unknown}"
@@ -26,8 +26,8 @@ if [ -z "$REF" ]; then
   tar -C "$(dirname "$SRC")" -cf - "$(basename "$SRC")" | zstd -T0 -3 -q -f -o "$OUT.part"
 else
   echo "Reference for build $BUILD: $(basename "$REF")"
-  # macOS tar is bsdtar: patterns match natively (GNU tar would need --wildcards).
-  REFSUMS="$(zstd -dc "$REF" | tar -xOf - '*/SHA256SUMS' | awk '{print $1}' | sort -u)"
+  # GNU tar matches member names literally on extraction unless --wildcards (macOS bsdtar matched patterns natively).
+  REFSUMS="$(zstd -dc "$REF" | tar --wildcards -xOf - '*/SHA256SUMS' | awk '{print $1}' | sort -u)"
   [ -n "$REFSUMS" ] || { echo "could not read SHA256SUMS from reference $REF" >&2; exit 1; }
   # Partition .img files whose sha256 is NOT in the reference = device-unique / differing.
   uniq_files=()

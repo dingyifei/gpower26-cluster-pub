@@ -5,7 +5,7 @@ This file gives guidance to Claude Code (and other coding agents) working in thi
 ## What this repo is
 
 Tooling to turn Motorola moto g power 2026 phones (XT2617V, Tracfone, product `vegas`, MediaTek MT6835) into a phone
-cluster, driven from a Mac over adb/fastboot. Mostly bash, plus two Textual TUIs and a Debian image for the phone.
+cluster, driven over adb/fastboot. This copy is the Linux port (driven from a Linux computer; see `LINUX.md`). Mostly bash, plus two Textual TUIs and a Debian image for the phone.
 Real hardware is the only real test: most code paths flash partitions, so a wrong image can brick a phone.
 
 End states of a phone:

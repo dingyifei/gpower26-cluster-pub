@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Extract the stock -4-2 kernel config and every stock kernel module, offline.
-# Run inside the Linux build VM (needs lz4, cpio, fsck.erofs, python3). Inputs are produced on the Mac by:
+# Run on this Linux computer (needs lz4, cpio, fsck.erofs, python3). Inputs are produced first by:
 #   unzip boot/init_boot/vendor_boot.img from FW_42_ZIP; unpack_bootimg each into <name>/;
 #   lpunpack -p vendor_dlkm_a -p system_dlkm_a <phone dump>/super.img
 # Usage: linux/tools/extract_stock.sh [linux/work/stock]

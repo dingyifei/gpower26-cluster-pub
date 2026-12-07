@@ -434,7 +434,7 @@ cmd_apps() {
     [[ -n "$f" ]] || continue
     if a pm list packages | grep -qx "package:$pkg"; then echo "  ok   $pkg (installed)"; continue; fi
     [[ -f "$ROOT/tools/apps/$f" ]] || { bad "missing tools/apps/$f (see tools/apps/README.md)"; continue; }
-    got=$(shasum -a 256 "$ROOT/tools/apps/$f" | awk '{print $1}')
+    got=$(sha256sum "$ROOT/tools/apps/$f" | awk '{print $1}')
     [[ "$got" == "$want" ]] || { bad "$f sha256 mismatch ($got) — not installing"; continue; }
     adb -s "$S" install -r "$ROOT/tools/apps/$f" </dev/null >/dev/null 2>&1 && a pm list packages | grep -qx "package:$pkg" \
       && echo "  inst $pkg" || bad "install failed: $pkg"
@@ -470,11 +470,11 @@ cmd_declutter() {
 
 # Empty home screen: delete every desktop/hotseat/folder item and widget from the launcher DB, and stop the
 # launcher adding icons for newly installed apps. Apps stay in the drawer. Needs root adb. A copy of the old DB
-# is kept in logs/. The DB is edited on the Mac (sqlite3); this phone has no sqlite3.
+# is kept in logs/. The DB is edited on this computer (sqlite3); this phone has no sqlite3.
 cmd_home_clear() {
   hdr "home-clear ($S)"
   [[ "$(a id)" == *uid=0* ]] || { bad "needs root adb"; return 1; }
-  command -v sqlite3 >/dev/null || { bad "sqlite3 not found on the Mac"; return 1; }
+  command -v sqlite3 >/dev/null || { bad "sqlite3 not found on this computer (sudo apt install sqlite3)"; return 1; }
   local D="/data/data/$LAUNCHER_PKG" w; w=$(mktemp -d)
   local own; own=$(a stat -c %u:%g "$D")
   a am force-stop "$LAUNCHER_PKG"
@@ -643,7 +643,7 @@ cmd_backup() {
     warn "live partition(s) failed verify (expected): $bad_parts — recording point-in-time snapshots"
     for p in $bad_parts; do
       adb -s "$S" exec-out "su -c 'dd if=/dev/block/by-name/$p bs=4M 2>/dev/null'" > "$dir/$p.img" 2>/dev/null || { bad "re-dump $p failed"; return 1; }
-      local h; h=$(shasum -a 256 "$dir/$p.img" | awk '{print $1}')
+      local h; h=$(sha256sum "$dir/$p.img" | awk '{print $1}')
       grep -qw "$p.img" "$dir/SHA256SUMS" || echo "$h  $p.img" >> "$dir/SHA256SUMS"
     done
     { echo "Live partitions snapshotted after verify-fail (changing during read): $bad_parts"; } >> "$dir/NOTES.txt"
