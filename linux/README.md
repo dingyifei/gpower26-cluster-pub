@@ -57,6 +57,8 @@ Steps (`repo/` is this checkout, mounted in the VM at the same path):
 `preflight readonly unlock setup fbcheck root probe-init-boot restore-init-boot boot-4a boot-4b linux-shell restore`
 
 - Use `--from`/`--only` to resume or redo a stage. `--only stock-boot` puts the stock `boot_a` back.
+- A plain run skips stages already done. It counts only stages this route ran: route D shares
+  `logs/<serial>/stages.json` and also has `preflight`, `setup` and `root`.
 - Each write is behind a typed token: `UNLOCK <serial>` or `FLASH <serial>`.
 - Logs: `logs/<serial>/linux_b.log` and `logs/<serial>/linux_b/`.
 

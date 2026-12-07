@@ -2,7 +2,9 @@
 # Linux route B, part 1: take ONE expendable phone from end state D to "rebuilt GKI kernel boots Android, and a
 # Linux initramfs gives a USB shell on it". Plan: linux/README.md; research: docs/linux-on-vegas.md (sec. 3.4, 6, 7.2).
 #
-#   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list]
+#   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list] [--confirm "FLASH <serial>"]...
+#   --confirm TOKEN answers that typed token's prompts by itself (the owner's go-ahead for this phone). Only
+#   "FLASH <serial>" or "UNLOCK <serial>" for the phone being run; without it every token is typed as before.
 #
 # The unit leaves end state D for good (unlocking is one-way under the report's rules); list it in farm-exclude.txt.
 # Writes, each behind a typed token:  UNLOCK <serial>  (lk + oem unlock, wipes data)   FLASH <serial>  (boot_a/init_boot_a)
@@ -24,14 +26,28 @@ EXTRA_STAGES=(stock-boot lp-delete chooser-off root-on root-off state-e-check   
               datadisk-poc datadisk-create datadisk-check datadisk-grow deb-update)   # Linux main root inside userdata
 
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; echo "Stages: ${STAGES[*]}  (extra, --only: ${EXTRA_STAGES[*]})"; exit 1; }
-SER=""; FROM=""; ONLY=""; export FARM_AUTO=0 FARM_CONFIRM=""
+SER=""; FROM=""; ONLY=""; PRE_CONFIRM=""; export FARM_AUTO=0 FARM_CONFIRM=""
 while (($#)); do
   case "$1" in
     --from) FROM="$2"; shift 2;; --only) ONLY="$2"; shift 2;; --list) echo "${STAGES[*]}"; exit 0;;
+    --confirm) PRE_CONFIRM+="$2"$'\n'; shift 2;;
     -h|--help) usage;; -*) usage;; *) SER="$1"; shift;;
   esac
 done
 [[ -n "$SER" ]] || usage
+# --confirm: only this phone's FLASH/UNLOCK tokens. A pre-supplied token answers exactly the prompts that ask for it;
+# every other prompt (and every manual step) still waits for the person at the phone.
+while IFS= read -r t; do
+  [[ -z $t ]] && continue
+  [[ $t == "FLASH $SER" || $t == "UNLOCK $SER" ]] || { echo "refusing --confirm '$t': only \"FLASH $SER\" or \"UNLOCK $SER\"" >&2; exit 1; }
+done <<<"$PRE_CONFIRM"
+eval "lib_$(declare -f confirm)"   # lib.sh's interactive confirm, kept as lib_confirm
+confirm() {
+  if [[ -n "$PRE_CONFIRM" ]] && grep -qxF -- "$1" <<<"$PRE_CONFIRM"; then
+    printf '::confirmed %s|%s (pre-supplied with --confirm)\n' "$1" "${*:2}"; return 0
+  fi
+  lib_confirm "$@"
+}
 for st in "$FROM" "$ONLY"; do [[ -z "$st" || " ${STAGES[*]} ${EXTRA_STAGES[*]} " == *" $st "* ]] || { echo "unknown stage: $st"; usage; }; done
 # A phone running Debian is on neither adb nor fastboot. Find it on the USB network (IPv4, then the IPv6 link-local
 # address on the "vegas Debian" port) or at $VEGAS_DEBIAN_IP (e.g. its Wi-Fi address); if its bootconfig serial is
@@ -96,6 +112,7 @@ grep -q "^$S" "$ROOT/farm-exclude.txt" 2>/dev/null || { echo "refusing: $S is no
 L="$ROOT/logs/$S/linux_b"; mkdir -p "$L"
 exec > >(tee -a "$ROOT/logs/$S/linux_b.log") 2>&1
 echo "######## linux_b $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-}"
+[[ -n "$PRE_CONFIRM" ]] && echo "  pre-confirmed with --confirm: $(grep . <<<"$PRE_CONFIRM" | paste -sd',' -)"
 
 W="$ROOT/linux/work"
 DUMP=$(ls -d "$ROOT"/vegas-freedom/backups/stock_*_"$S" 2>/dev/null | tail -1)
@@ -107,6 +124,31 @@ KSU_IB() { ls "$ROOT"/backups/"${S}"_*_init_boot_ksu.img 2>/dev/null | tail -1; 
 PHONE_IP4=172.16.42.1; PHONE_IP=${DEB_IP:-$PHONE_IP4}   # wait_linux_usb may switch PHONE_IP to an IPv6 link-local address
 
 # ---------------- helpers ----------------
+# Route D (route_d.sh, upgrade.sh, downgrade.sh) records its progress in the same logs/<serial>/stages.json, and
+# preflight, setup and root are stage names there too. A plain run after route D used to take those as done and
+# skip them: no preflight check before the unlock, and after the unlock no setup (IMEI check) and no root.
+# lb_stage_status <name> -> the status only if this route wrote it: the entry says route linux-b, or (entries from
+# before lib.sh recorded the route) the name is not a shared one, or linux_b.log shows this route ending it so.
+SHARED_STAGES="preflight setup root"
+lb_stage_status() {
+  local f; f="$(STAGE_DIR)/stages.json"; [[ -f "$f" ]] || return 0
+  python3 -I - "$f" "$1" "$ROUTE" "$SHARED_STAGES" "$ROOT/logs/$S/linux_b.log" <<'PY'
+import json, re, sys
+f, name, route, shared, log = sys.argv[1:6]
+e = json.load(open(f)).get("stages", {}).get(name, {})
+st = e.get("status", "")
+if "route" in e:
+    print(st if e["route"] == route else "")
+elif name not in shared.split() or not st:
+    print(st)
+else:
+    try:
+        txt = open(log, errors="replace").read()
+    except OSError:
+        txt = ""
+    print(st if re.search(r"^::stage %s %s\b" % (re.escape(name), re.escape(st)), txt, re.M) else "")
+PY
+}
 fails() { cat "$L/failed_boots" 2>/dev/null || echo 0; }
 fail_boot() { echo $(( $(fails) + 1 )) > "$L/failed_boots"; die "$1 (failed boots: $(fails)). Get to fastboot with the key combo (Vol-down + Power), then: scripts/linux_b.sh $S --only ${2:-restore-init-boot}"; }
 guard() { (( $(fails) < 2 )) || die "stop rule: $(fails) failed boots since the last good Android boot; run a restore stage first"; }
@@ -149,7 +191,9 @@ android_boot() {  # reboot from fastboot into Android and wait; counts a failed 
   good_boot
   pass "Android booted: $(gprop ro.boot.verifiedbootstate) $(ash uname -r)"
 }
-lsh() { ( sleep 1.5; printf '%s\n' "$1"; sleep "${2:-4}"; printf 'exit\n' ) | nc -w 8 "$PHONE_IP" 23 2>/dev/null | LC_ALL=C tr -d '\r\377\373\374\375\376\001\003\037' || true; }  # telnetd drops input sent before its shell is up; LC_ALL=C for the 0xff bytes; never fatal (pipefail)
+# The busybox shell behind telnetd asks the terminal for the cursor position (ESC[6n). Printed, that makes the terminal
+# type a reply (ESC[r;cR) into stdin, which the next confirm read took as part of the token. So drop escape sequences.
+lsh() { ( sleep 1.5; printf '%s\n' "$1"; sleep "${2:-4}"; printf 'exit\n' ) | nc -w 8 "$PHONE_IP" 23 2>/dev/null | LC_ALL=C tr -d '\r\377\373\374\375\376\001\003\037' | LC_ALL=C sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\x1b//g' || true; }  # telnetd drops input sent before its shell is up; LC_ALL=C for the 0xff bytes; never fatal (pipefail)
 wait_telnet() {  # usb0 answers ping before the rescue telnetd is listening
   local i; for ((i = 0; i < 30; i++)); do nc -z -w 2 "$PHONE_IP" 23 >/dev/null 2>&1 && return 0; sleep 1; done
   info "[WARN] no telnet on $PHONE_IP:23 after 30 s"; return 1
@@ -381,7 +425,7 @@ st_boot_4b() {
 st_linux_shell() {
   STAGE linux-shell "rebuilt kernel + Linux initramfs -> first Linux USB shell"
   guard
-  [[ "$(stage_status boot-4b 2>/dev/null)" == done ]] || info "stage boot-4b is not recorded done"
+  [[ "$(lb_stage_status boot-4b 2>/dev/null)" == done ]] || info "stage boot-4b is not recorded done"
   flash_exp init_boot_a "$IMG_PROBE" "probe initramfs on rebuilt kernel" "$W/stock/init_boot.img"
   linux_probe linux-shell-rebuilt
   grep -q 'CONFIG_DEVTMPFS=y' "$L/linux-shell-rebuilt/config.txt" && pass "Linux on the rebuilt kernel (devtmpfs present)" \
@@ -716,7 +760,7 @@ st_state_e() {
   guard
   [[ -f "$IMG_CHOOSER_E" ]] || die "missing $IMG_CHOOSER_E (linux/initramfs/build_chooser.sh e $S)"
   [[ -n "$(STOCK_IB)" ]] || die "no stock init_boot archived for $S"
-  [[ "$(stage_status android-capture 2>/dev/null)" == done ]] || die "run android-capture first (it needs root, which state E removes)"
+  [[ "$(lb_stage_status android-capture 2>/dev/null)" == done ]] || die "run android-capture first (it needs root, which state E removes)"
   need_bootok
   in_adb || die "start from Android"
   local esha; esha=$(sha256sum "$IMG_CHOOSER_E" | cut -c1-16)
@@ -1005,7 +1049,7 @@ if [[ -n "$ONLY" ]]; then "st_${ONLY//-/_}"; echo "######## linux_b $S finished 
 for st in "${STAGES[@]}"; do
   [[ "$st" == "$FROM" ]] && started=1
   ((started)) || continue
-  [[ "$(stage_status "$st" 2>/dev/null)" == done && -z "$FROM" ]] && { info "stage $st already done (use --from/--only to redo)"; continue; }
+  [[ "$(lb_stage_status "$st" 2>/dev/null)" == done && -z "$FROM" ]] && { info "stage $st already done (use --from/--only to redo)"; continue; }
   "st_${st//-/_}"
 done
 echo "######## linux_b $S finished (${FROM:-all})"

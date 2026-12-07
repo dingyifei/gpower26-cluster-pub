@@ -5,7 +5,9 @@
 #   ::stage <name> start|done|fail|skip [msg]
 #   ::confirm <token>|<text>     -> reads one line from stdin; must equal <token> (token may contain spaces)
 #   ::manual <text>              -> reads one line from stdin (Enter = done, "skip" = skip)
-# Per-phone stage state: logs/<serial>/stages.json  {"route": "...", "stages": {name: {status, ts, msg}}}
+# Per-phone stage state: logs/<serial>/stages.json  {"route": "...", "stages": {name: {status, ts, msg, route}}}
+# All routes share this file and some stage names (preflight, setup, root), so each entry records the route that
+# wrote it (entries written before 2026-11-26 have none).
 
 : "${ROOT:?ROOT must be set before sourcing lib.sh}"
 
@@ -72,7 +74,9 @@ if os.path.exists(f):
     try: d = json.load(open(f))
     except Exception: d = {}
 if route: d["route"] = route
-d.setdefault("stages", {})[name] = {"status": status, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "msg": msg}
+e = {"status": status, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "msg": msg}
+if route: e["route"] = route
+d.setdefault("stages", {})[name] = e
 tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), indent=1); os.replace(tmp, f)
 PY
 }
