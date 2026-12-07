@@ -7,6 +7,10 @@
 // boots the rescue root (super partition "linux") and does not map the main root. Repeated taps (the normal way to
 // hit the window) always release within that time, so they boot the main root; the wait ends at the first release.
 // Only mtk-kpd is read: on #5 it carries Vol-up alone (Vol-down/Power are on mtk-pmic-keys, not loaded this early).
+// No key: Linux all the same when the previous boot restarted with the command "vegas-debian" (`reboot vegas-debian`,
+// `adb reboot vegas-debian`, Debian's reboot-debian). The kernel prints that command right before the reset and RAM
+// pstore (console-ramoops, from lk's ramoops.* arguments) keeps it across a warm reset only, so it is good for one
+// boot: a plain reboot, a crash or a power-off boots Android again (pstore_asks_linux).
 // Android path: /proc /sys /dev unmounted (mtk-kpd stays loaded, see cleanup()), rename /init.next (the base
 // ramdisk's own init: ksuinit, or stock init for state E) over /init and exec it, as if there were no chooser. Logs "<3>chooser: ..." to kmsg -> pstore.
 // Build: aarch64-linux-gnu-gcc -static -Os -o chooser chooser.c   (-DDRY: always Android, still logs the key state)
@@ -119,6 +123,35 @@ static int key_held(void) {  // 1 = Vol-up seen during the window
   return held;
 }
 
+// The previous boot's kernel console, as RAM pstore keeps it over a warm reset (verified 2026-11-27 on one phone: after
+// a restart from Android's power menu, console-ramoops-0 held "reboot: Restarting system with command 'userrequested'").
+// The line below must never be logged as such by anything that boots through here: this boot's console is the next
+// boot's console-ramoops, so logging it would keep Debian booting (the log lines below say "found" instead).
+#define PSTORE_DIR "/sys/fs/pstore"
+#define NEXT_LINUX_LINE "reboot: Restarting system with command 'vegas-debian'"
+#define PSTORE_TAIL (128 * 1024)   // console_size is 256 KiB here; the restart line is a few lines from the end
+static char pstore_buf[PSTORE_TAIL];
+static int pstore_asks_linux(void) {  // 1 = the previous boot restarted with "vegas-debian"; every error -> 0
+  if (mount("pstore", PSTORE_DIR, "pstore", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) {
+    logf_("pstore: mount: %s", strerror(errno)); return 0;
+  }
+  int found = 0, seen = 0; DIR *d = opendir(PSTORE_DIR); struct dirent *e;
+  while (d && !found && (e = readdir(d))) {
+    if (strncmp(e->d_name, "console-ramoops", 15)) continue;
+    char p[160]; snprintf(p, sizeof p, PSTORE_DIR "/%s", e->d_name);
+    int fd = open(p, O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
+    struct stat st; off_t off = 0; size_t got = 0; ssize_t r;
+    if (!fstat(fd, &st) && st.st_size > PSTORE_TAIL) off = st.st_size - PSTORE_TAIL;
+    while (got < sizeof pstore_buf && (r = pread(fd, pstore_buf + got, sizeof pstore_buf - got, off + got)) > 0) got += r;
+    close(fd); seen++;
+    if (memmem(pstore_buf, got, NEXT_LINUX_LINE, sizeof NEXT_LINUX_LINE - 1)) found = 1;
+  }
+  if (d) closedir(d);
+  if (umount(PSTORE_DIR)) umount2(PSTORE_DIR, MNT_DETACH);   // reading erases nothing; Android/Debian mount it again
+  logf_("pstore: %d console record(s), vegas-debian restart %s", seen, found ? "found" : "not found");
+  return found;
+}
+
 static void cleanup(void) {
   // mtk-kpd stays loaded: unloading it while a key interrupt is pending panics the kernel (CFI failure in the IRQ
   // handler, seen 2026-11-22 on a Vol-up release). Android's first stage gets EEXIST for it, which libmodprobe accepts.
@@ -148,6 +181,8 @@ int main(int argc, char **argv) {
     int normal = bootconfig_is("androidboot.force_normal_boot", "1") && bootconfig_is("androidboot.mode", "normal");
     logf_("start; normal boot: %s", normal ? "yes" : "no -> Android");
     if (normal) golinux = key_held();
+    int via_pstore = 0;
+    if (normal && !golinux) golinux = via_pstore = pstore_asks_linux();
 #ifdef DRY
     if (golinux) logf_("DRY build: Linux would be chosen; booting Android");
     golinux = 0;
@@ -155,7 +190,7 @@ int main(int argc, char **argv) {
     if (golinux && access("/linux/init.linux", X_OK)) { logf_("no /linux/init.linux -> Android"); golinux = 0; }
     if (!golinux) { logf_("-> Android"); cleanup(); }
     else {
-      logf_("-> Linux%s", rescue_key ? " (Vol-up held: rescue root)" : "");
+      logf_("-> Linux%s", rescue_key ? " (Vol-up held: rescue root)" : via_pstore ? " (no key; asked by the previous boot)" : "");
       if (rescue_key) { int f = open("/force_rescue", O_WRONLY | O_CREAT | O_CLOEXEC, 0600); if (f >= 0) close(f); }
       // Linux keeps /proc /sys and the keypad module; init.linux mounts the rest itself.
       umount2("/dev", MNT_DETACH);

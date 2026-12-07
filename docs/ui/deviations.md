@@ -219,7 +219,8 @@ Nothing here has run on #5. Each item gives: **Page** (section or D/Q number), *
    vegas-keys waits up to 3 s for the finger to lift before rotating. Whether bemenu selects on touch-down or
    touch-up is unverified.
 9. **Reboot to Android.** Build: sync, then `systemctl reboot`. vegas-keys syncs with a 2 s cap. Same as the page.
-10. **"Reboot to Debian"** is absent, as the page says (Q10).
+10. **"Reboot to Debian"** was absent, as the page said (Q10). Added 2026-11-27 (row 4 of the full menus) once the
+    chooser could boot Debian with no key (`reboot-debian`, `LINUX.md` fix 6).
 
 ## 7. Glance screen and PIN pad (`vegas-glance`, `vegasui/pad.py`, `vegasui/pin.py`)
 
@@ -429,7 +430,7 @@ Nothing here has run on #5. Each item gives: **Page** (section or D/Q number), *
   - A softphone slot in Programs.
 - **Automatic rotation** (Q24, default off; expected).
 - **labwc stand-in configuration** (D2 names it; nothing is set up for it).
-- **"Reboot to Debian"** (Q10, boot work; absent on purpose).
+- **"Reboot to Debian"** (Q10): added 2026-11-27, see item 10 of section 6.
 - **Rendering tests:** foot render-timer, tap-to-glyph delay, wake time, 30 Hz current. None is part of the build.
 
 ## 17. Built but not on the page

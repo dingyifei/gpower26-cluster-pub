@@ -1,5 +1,6 @@
 #!/bin/bash
-# Power menu (spec 5.3, D10 never stop sway, Q4, Q10 no "Reboot to Debian"): a bemenu list in the lower half, moved by
+# Power menu (spec 5.3, D10 never stop sway, Q4; Q10 "Reboot to Debian" added 2026-11-27: reboot-debian, the chooser's
+# one-shot restart command): a bemenu list in the lower half, moved by
 # the volume keys (vegas-keys sends Up/Down/Enter/Esc through its uinput keyboard) or by taps.
 #   vegas-menu [full|full-prog|short] [upright|landscape|auto]   -> prints the chosen row, exit 1 = cancel
 #   vegas-menu --run [variant] [orientation]                     -> same, then carries the row out itself
@@ -29,6 +30,7 @@ do_row() {
     "Rotate")                if [ "$(rotation)" = normal ]; then to=$(cat $UI/rotation-last 2>/dev/null || echo 90); else to=normal; fi
                              /usr/local/sbin/vegas-rotate "$to" ;;
     "Reboot to Android")     sync; systemctl reboot ;;
+    "Reboot to Debian")      /usr/local/sbin/reboot-debian ;;
     "Reboot to rescue root") /usr/local/sbin/reboot-rescue ;;
     "Power off now")         sync; systemctl poweroff ;;     # [UNVERIFIED with sway alive, Q4]
     "Restart terminal")      pid=$(cat $UI/term.pid 2>/dev/null)
@@ -61,11 +63,12 @@ if [ "${1:-}" = --do ]; then do_row "${2:-}"; exit; fi
 run=0; [ "${1:-}" = --run ] && { run=1; shift; }
 variant=${1:-full} orient=${2:-auto}
 [ "$orient" = auto ] && case $(rotation) in 90|270) orient=landscape ;; *) orient=upright ;; esac
-h=50; [ "$orient" = landscape ] && h=36          # rows 150 px upright, 108 px landscape (planned, unmeasured)
+h=50; [ "$orient" = landscape ] && h=34          # rows 150 px upright, 102 px landscape (planned, unmeasured)
+# landscape: 9 rows + the title = 10 lines x 34 = 340 of the 360 logical px (36 filled all 360 exactly)
 case $variant in
-  full)      rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to rescue root" "Power off" "Restart terminal" "Home" "Cancel") ;;
-  full-prog) rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to rescue root" "Power off" "Close program" "Home" "Cancel") ;;
-  short)     rows=("Screen off" "Reboot to Android" "Power off" "Cancel") ;;   # Away, PIN not entered
+  full)      rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to Debian" "Reboot to rescue root" "Power off" "Restart terminal" "Home" "Cancel") ;;
+  full-prog) rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to Debian" "Reboot to rescue root" "Power off" "Close program" "Home" "Cancel") ;;
+  short)     rows=("Screen off" "Reboot to Android" "Power off" "Cancel") ;;   # Away, PIN not entered (like Reboot to rescue root, Reboot to Debian is a full-menu row)
   *) echo "usage: vegas-menu [--run] [full|full-prog|short] [upright|landscape|auto] | --do <row>" >&2; exit 2 ;;
 esac
 command -v bemenu >/dev/null || { echo "vegas-menu: bemenu is not installed" >&2; exit 1; }
