@@ -36,7 +36,10 @@ Steps (`repo/` is this checkout, mounted in the VM at the same path):
 2. **Kernel** (VM):
    - `linux/kernel/build.sh stock` is the control build with `gki_defconfig`. Its `config.diff` against the stock
      embedded config should be empty.
-   - `linux/kernel/build.sh b` adds `linux/kernel/fragment.config`.
+   - `linux/kernel/build.sh b` adds `linux/kernel/fragment.config`, and applies `linux/kernel/*.patch` to the source
+     work tree. Today that is `sysvipc-kabi.patch`: `CONFIG_SYSVIPC=y` with its `task_struct` fields in the KABI
+     reserve slots, so the layout stays stock (LINUX.md fix 9). Under Debian, check it with
+     `ssh root@<phone> python3 - < linux/kernel/sysvipc-test.py`.
 3. **Gate**, both must pass before any flash:
    - `linux/tools/modcrc.py linux/work/kernel/<variant>/Module.symvers linux/work/stock/vendor_ramdisk linux/work/stock/vendor_dlkm`
      must show 0 mismatch and 0 missing, for `stock` (positive control) and for `b`.
