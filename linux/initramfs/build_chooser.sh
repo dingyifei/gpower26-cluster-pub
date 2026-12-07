@@ -6,7 +6,7 @@
 #     /linux/*   = busybox, init.linux, lpmap, vegasdisk, rebootbl          (linux and e variants)
 #   base:  dry, linux = the archived KernelSU init_boot (ksuinit -> rooted Android)
 #          e          = the archived STOCK init_boot (stock first-stage init -> unrooted Android: end state E)
-# Then on the Mac:  linux/tools/mkimg.sh init_boot linux/work/img/chooser-<v>.ramdisk linux/work/img/init_boot_chooser_<v>.img
+# Then:             linux/tools/mkimg.sh init_boot linux/work/img/chooser-<v>.ramdisk linux/work/img/init_boot_chooser_<v>.img
 #                   python3 linux/tools/checkimg.py init_boot linux/work/img/init_boot_chooser_<v>.img --differ <base image>
 set -Eeuo pipefail
 V=${1:?dry|linux|e}; SERIAL=${2:?serial of the phone whose archived init_boot is the base}

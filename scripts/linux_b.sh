@@ -2,7 +2,10 @@
 # Linux route B, part 1: take ONE expendable phone from end state D to "rebuilt GKI kernel boots Android, and a
 # Linux initramfs gives a USB shell on it". Plan: linux/README.md; research: docs/linux-on-vegas.md (sec. 3.4, 6, 7.2).
 #
-#   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list]
+#   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list] [--confirm "FLASH <serial>"]...
+#   Typed tokens are off by default (scripts/lib.sh): this phone's FLASH/UNLOCK tokens are accepted by themselves.
+#   VEGAS_ASK=1 asks for them again; then --confirm TOKEN answers that token's prompts ("FLASH <serial>" or
+#   "UNLOCK <serial>" for the phone being run only).
 #
 # The unit leaves end state D for good (unlocking is one-way under the report's rules); list it in farm-exclude.txt.
 # Writes, each behind a typed token:  UNLOCK <serial>  (lk + oem unlock, wipes data)   FLASH <serial>  (boot_a/init_boot_a)
@@ -24,29 +27,66 @@ EXTRA_STAGES=(stock-boot lp-delete chooser-off root-on root-off state-e-check   
               datadisk-poc datadisk-create datadisk-check datadisk-grow deb-update)   # Linux main root inside userdata
 
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; echo "Stages: ${STAGES[*]}  (extra, --only: ${EXTRA_STAGES[*]})"; exit 1; }
-SER=""; FROM=""; ONLY=""; export FARM_AUTO=0 FARM_CONFIRM=""
+SER=""; FROM=""; ONLY=""; PRE_CONFIRM=""; export FARM_AUTO=0 FARM_CONFIRM=""
 while (($#)); do
   case "$1" in
     --from) FROM="$2"; shift 2;; --only) ONLY="$2"; shift 2;; --list) echo "${STAGES[*]}"; exit 0;;
+    --confirm) PRE_CONFIRM+="$2"$'\n'; shift 2;;
     -h|--help) usage;; -*) usage;; *) SER="$1"; shift;;
   esac
 done
 [[ -n "$SER" ]] || usage
+# --confirm: only this phone's FLASH/UNLOCK tokens. A pre-supplied token answers exactly the prompts that ask for it;
+# every other prompt (and every manual step) still waits for the person at the phone.
+while IFS= read -r t; do
+  [[ -z $t ]] && continue
+  [[ $t == "FLASH $SER" || $t == "UNLOCK $SER" ]] || { echo "refusing --confirm '$t': only \"FLASH $SER\" or \"UNLOCK $SER\"" >&2; exit 1; }
+done <<<"$PRE_CONFIRM"
+eval "lib_$(declare -f confirm)"   # lib.sh's interactive confirm, kept as lib_confirm
+confirm() {
+  if [[ -n "$PRE_CONFIRM" ]] && grep -qxF -- "$1" <<<"$PRE_CONFIRM"; then
+    printf '::confirmed %s|%s (pre-supplied with --confirm)\n' "$1" "${*:2}"; return 0
+  fi
+  lib_confirm "$@"
+}
 for st in "$FROM" "$ONLY"; do [[ -z "$st" || " ${STAGES[*]} ${EXTRA_STAGES[*]} " == *" $st "* ]] || { echo "unknown stage: $st"; usage; }; done
 # A phone running Debian is on neither adb nor fastboot. Find it on the USB network (IPv4, then the IPv6 link-local
 # address on the "vegas Debian" port) or at $VEGAS_DEBIAN_IP (e.g. its Wi-Fi address); if its bootconfig serial is
 # the one asked for, `systemctl reboot` it to Android and wait, so every stage starts from Android as before.
 # Exception: --only deb-update works on the running Debian itself (no reboot; DEB_IP is where it was found).
 DEB_IP=""
+# Linux port: the gadget's USB product string names this computer's port for it: "vegas Debian" (init.linux) or
+# "route-B probe" (part-1 init). macOS read it with `networksetup -listallhardwareports`; Linux reads sysfs.
+SYSFS=${VEGAS_SYSFS:-/sys}   # a fake tree for offline tests
+usb_product_if() {  # $1 = product strings as an ERE -> the first network interface on a USB device with that product
+  local n p
+  for n in "$SYSFS"/class/net/*; do
+    p=$(cat "$n/device/../product" 2>/dev/null) || continue
+    [[ $p =~ ^($1)$ ]] && { echo "${n##*/}"; return 0; }
+  done
+  return 0
+}
+acm_ports() {  # the ACM serial ports (/dev/ttyACM*) of the phone's gadget (macOS: /dev/cu.usbmodem*)
+  local t p
+  for t in "$SYSFS"/class/tty/ttyACM*; do
+    p=$(cat "$t/device/../product" 2>/dev/null) || continue
+    [[ $p =~ ^(vegas Debian|route-B probe)$ ]] && echo "/dev/${t##*/}"
+  done
+  return 0
+}
+ll_own() { ip -6 -o addr show dev "$1" scope link 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}'; }
+ll_phone() {  # $1 = interface -> the fe80 address answering ff02::1 that is not this computer's own
+  local own; own=$(ll_own "$1")
+  ping -6 -c2 -i1 -W1 "ff02::1%$1" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^${own:-none}%" | head -1 || true
+}
 debian_to_android() {  # $1 = serial
   local want=$1 ip ifc own ser i cands=(172.16.42.1)
   local SSHP=(ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
               -o ConnectTimeout=5 -o ServerAliveInterval=2 -o ServerAliveCountMax=3)
   { adb devices | awk 'NR>1 && $2=="device"{print $1}'; fastboot devices 2>/dev/null | awk '{print $1}'; } | grep -qx "$want" && return 0
-  ifc=$(networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: vegas Debian$/{f=1; next} f && /^Device:/{print $2; f=0}' | head -1)
+  ifc=$(usb_product_if 'vegas Debian')
   if [[ -n $ifc ]]; then
-    own=$(ifconfig "$ifc" 2>/dev/null | awk '/inet6 fe80/{sub(/%.*/, "", $2); print $2; exit}' || true)
-    ip=$(ping6 -c2 -i1 "ff02::1%$ifc" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^$own%" | head -1 || true)
+    ip=$(ll_phone "$ifc")
     [[ -n $ip ]] && cands+=("$ip")
   fi
   [[ -n ${VEGAS_DEBIAN_IP:-} ]] && cands+=("$VEGAS_DEBIAN_IP")
@@ -73,6 +113,8 @@ grep -q "^$S" "$ROOT/farm-exclude.txt" 2>/dev/null || { echo "refusing: $S is no
 L="$ROOT/logs/$S/linux_b"; mkdir -p "$L"
 exec > >(tee -a "$ROOT/logs/$S/linux_b.log") 2>&1
 echo "######## linux_b $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-}"
+[[ -n "$PRE_CONFIRM" ]] && echo "  pre-confirmed with --confirm: $(grep . <<<"$PRE_CONFIRM" | paste -sd',' -)"
+[[ "$VEGAS_ASK" == 1 ]] && echo "  typed tokens: on (VEGAS_ASK=1)" || echo "  typed tokens: off, FLASH/UNLOCK $S confirmed by default (VEGAS_ASK=1 asks)"
 
 W="$ROOT/linux/work"
 DUMP=$(ls -d "$ROOT"/vegas-freedom/backups/stock_*_"$S" 2>/dev/null | tail -1)
@@ -84,6 +126,31 @@ KSU_IB() { ls "$ROOT"/backups/"${S}"_*_init_boot_ksu.img 2>/dev/null | tail -1; 
 PHONE_IP4=172.16.42.1; PHONE_IP=${DEB_IP:-$PHONE_IP4}   # wait_linux_usb may switch PHONE_IP to an IPv6 link-local address
 
 # ---------------- helpers ----------------
+# Route D (route_d.sh, upgrade.sh, downgrade.sh) records its progress in the same logs/<serial>/stages.json, and
+# preflight, setup and root are stage names there too. A plain run after route D used to take those as done and
+# skip them: no preflight check before the unlock, and after the unlock no setup (IMEI check) and no root.
+# lb_stage_status <name> -> the status only if this route wrote it: the entry says route linux-b, or (entries from
+# before lib.sh recorded the route) the name is not a shared one, or linux_b.log shows this route ending it so.
+SHARED_STAGES="preflight setup root"
+lb_stage_status() {
+  local f; f="$(STAGE_DIR)/stages.json"; [[ -f "$f" ]] || return 0
+  python3 -I - "$f" "$1" "$ROUTE" "$SHARED_STAGES" "$ROOT/logs/$S/linux_b.log" <<'PY'
+import json, re, sys
+f, name, route, shared, log = sys.argv[1:6]
+e = json.load(open(f)).get("stages", {}).get(name, {})
+st = e.get("status", "")
+if "route" in e:
+    print(st if e["route"] == route else "")
+elif name not in shared.split() or not st:
+    print(st)
+else:
+    try:
+        txt = open(log, errors="replace").read()
+    except OSError:
+        txt = ""
+    print(st if re.search(r"^::stage %s %s\b" % (re.escape(name), re.escape(st)), txt, re.M) else "")
+PY
+}
 fails() { cat "$L/failed_boots" 2>/dev/null || echo 0; }
 fail_boot() { echo $(( $(fails) + 1 )) > "$L/failed_boots"; die "$1 (failed boots: $(fails)). Get to fastboot with the key combo (Vol-down + Power), then: scripts/linux_b.sh $S --only ${2:-restore-init-boot}"; }
 guard() { (( $(fails) < 2 )) || die "stop rule: $(fails) failed boots since the last good Android boot; run a restore stage first"; }
@@ -118,7 +185,7 @@ flash_exp() {
   confirm "FLASH $S" "flash $part <- $(basename "$img") ($kind) on $S"
   fastboot -s "$S" flash "$part" "$img" || die "flash $part refused by lk (nothing written per LG-1); compare with docs/linux-on-vegas.md 2.4"
   info "after flash: $(slotvars)"
-  echo "$(date '+%F %T') $part $(shasum -a 256 "$img" | cut -c1-16) $kind" >> "$L/flashes.txt"
+  echo "$(date '+%F %T') $part $(sha256sum "$img" | cut -c1-16) $kind" >> "$L/flashes.txt"
 }
 android_boot() {  # reboot from fastboot into Android and wait; counts a failed boot
   fastboot -s "$S" reboot >/dev/null 2>&1 || true
@@ -126,33 +193,35 @@ android_boot() {  # reboot from fastboot into Android and wait; counts a failed 
   good_boot
   pass "Android booted: $(gprop ro.boot.verifiedbootstate) $(ash uname -r)"
 }
-lsh() { ( sleep 1.5; printf '%s\n' "$1"; sleep "${2:-4}"; printf 'exit\n' ) | nc -w 8 "$PHONE_IP" 23 2>/dev/null | LC_ALL=C tr -d '\r\377\373\374\375\376\001\003\037' || true; }  # telnetd drops input sent before its shell is up; LC_ALL=C for the 0xff bytes; never fatal (pipefail)
+# The busybox shell behind telnetd asks the terminal for the cursor position (ESC[6n). Printed, that makes the terminal
+# type a reply (ESC[r;cR) into stdin, which the next confirm read took as part of the token. So drop escape sequences.
+lsh() { ( sleep 1.5; printf '%s\n' "$1"; sleep "${2:-4}"; printf 'exit\n' ) | nc -w 8 "$PHONE_IP" 23 2>/dev/null | LC_ALL=C tr -d '\r\377\373\374\375\376\001\003\037' | LC_ALL=C sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\x1b//g' || true; }  # telnetd drops input sent before its shell is up; LC_ALL=C for the 0xff bytes; never fatal (pipefail)
 wait_telnet() {  # usb0 answers ping before the rescue telnetd is listening
   local i; for ((i = 0; i < 30; i++)); do nc -z -w 2 "$PHONE_IP" 23 >/dev/null 2>&1 && return 0; sleep 1; done
   info "[WARN] no telnet on $PHONE_IP:23 after 30 s"; return 1
 }
-# The Mac can miss the DHCP lease (USB link drops once at boot -> it self-assigns 169.254.x and does not retry soon).
-# Then use the phone's IPv6 link-local address on the "vegas Debian" interface: ssh/nc/ping6 all take fe80::…%enN.
-ncm_if() {  # the gadget's product string names the Mac port: "vegas Debian" (init.linux) or "route-B probe" (part-1 init)
-  networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: (vegas Debian|route-B probe)$/{f=1; next} f && /^Device:/{print $2; f=0}' | head -1; }  # no awk exit: SIGPIPE + pipefail
-ll_phone() {  # $1 = interface -> the fe80 address answering ff02::1 that is not the Mac's own
-  local own; own=$(ifconfig "$1" 2>/dev/null | awk '/inet6 fe80/{sub(/%.*/, "", $2); print $2; exit}')
-  ping6 -c2 -i1 "ff02::1%$1" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^$own%" | head -1 || true
-}
-phone_ping() {  # macOS ping6 has no reply timeout (waits ~10 s on a miss): bound it to 2 s like ping -t1
-  case $PHONE_IP in *:*) perl -e 'alarm 2; exec @ARGV' ping6 -c1 "$PHONE_IP" ;; *) ping -c1 -t1 "$PHONE_IP" ;; esac >/dev/null 2>&1; }
+# This computer can miss the DHCP lease (the USB link drops once at boot). Then use the phone's IPv6 link-local address
+# on the "vegas Debian" interface: ssh/nc/ping all take fe80::…%<interface>. (usb_product_if, ll_phone: see the top.)
+ncm_if() { usb_product_if 'vegas Debian|route-B probe'; }
+phone_ping() {  # one echo, 2 s at most (iputils -W = reply timeout; on Linux `ping -t` is the TTL)
+  case $PHONE_IP in *:*) ping -6 -c1 -W2 "$PHONE_IP" ;; *) ping -c1 -W2 "$PHONE_IP" ;; esac >/dev/null 2>&1; }
 wait_linux_usb() {  # NCM first (IPv4, then IPv6 link-local after 20 s); ACM serial as the fallback signal
   local i ifc ll; PHONE_IP=$PHONE_IP4
   for ((i = 0; i < 90; i++)); do
-    ping -c1 -t1 "$PHONE_IP4" >/dev/null 2>&1 && { pass "NCM: $PHONE_IP answers"; return 0; }
+    ping -c1 -W1 "$PHONE_IP4" >/dev/null 2>&1 && { pass "NCM: $PHONE_IP answers"; return 0; }
+    # Linux: without NetworkManager/networkd the new USB interface stays down (no lease, not even a link-local address)
+    if (( i == 10 )) && ifc=$(ncm_if) && [ -n "$ifc" ] && ! ip -4 -o addr show dev "$ifc" 2>/dev/null | grep -q 'inet '; then
+      info "the phone's USB network is $ifc, with no IPv4 address here: in another terminal run linux/host/usbnet-up.sh $ifc"
+    fi
     if (( i >= 10 )) && ifc=$(ncm_if) && [ -n "$ifc" ] && ll=$(ll_phone "$ifc") && [ -n "$ll" ]; then
       PHONE_IP=$ll
-      pass "NCM: $PHONE_IP answers (IPv6 link-local: the Mac has no lease on $ifc; 'sudo ipconfig set $ifc DHCP' fixes that)"
+      pass "NCM: $PHONE_IP answers (IPv6 link-local: no IPv4 lease on $ifc; renew it: 'nmcli device connect $ifc' or 'sudo networkctl renew $ifc')"
       return 0
     fi
     sleep 2
   done
-  ls /dev/cu.usbmodem* >/dev/null 2>&1 && { info "no NCM, but a USB serial port exists: $(ls /dev/cu.usbmodem*) (screen it)"; return 1; }
+  local acm; acm=$(acm_ports | paste -sd' ' -)
+  [[ -n $acm ]] && { info "no NCM, but a USB serial port exists: $acm (screen it)"; return 1; }
   return 1
 }
 linux_probe() {  # $1 = tag; collect evidence over telnet, then send the phone to fastboot
@@ -182,7 +251,7 @@ st_preflight() {
   STAGE preflight "images + tools"
   for t in fastboot adb nc python3; do command -v "$t" >/dev/null || die "missing tool $t"; done
   [[ -n "$DUMP" ]] || die "no partition dump for $S in vegas-freedom/backups/ (phone.sh backup first)"
-  [[ "$(shasum -a 256 "$UNLOCK_LK" | cut -d' ' -f1)" == "$UNLOCK_LK_SHA" ]] || die "unlock lk missing or not 914acfce (linux/README.md)"
+  [[ "$(sha256sum "$UNLOCK_LK" | cut -d' ' -f1)" == "$UNLOCK_LK_SHA" ]] || die "unlock lk missing or not 914acfce (linux/README.md)"
   python3 "$ROOT/linux/tools/checkimg.py" init_boot "$IMG_PROBE" --differ "$W/stock/init_boot.img" || die "probe image"
   python3 "$ROOT/linux/tools/checkimg.py" boot "$IMG_4A" --differ "$STOCK_BOOT" || die "4a image"
   [[ -f "$IMG_4B" ]] && { python3 "$ROOT/linux/tools/checkimg.py" boot "$IMG_4B" --differ "$STOCK_BOOT" || die "4b image"; } \
@@ -201,8 +270,8 @@ st_readonly() {
   for p in nvram nvdata protect1 protect2 persist prodpersist seccfg cid utags hw sp dram_para efuse proinfo \
            lk_a misc vbmeta_a boot_a init_boot_a vendor_boot_a dtbo_a preloader_a preloader_b; do
     [[ -f "$DUMP/$p.img" ]] || { info "no $p.img in dump"; continue; }
-    want=$(shasum -a 256 "$DUMP/$p.img" | cut -d' ' -f1)
-    got=$(part_sha "$p" "$(stat -f%z "$DUMP/$p.img")")
+    want=$(sha256sum "$DUMP/$p.img" | cut -d' ' -f1)
+    got=$(part_sha "$p" "$(stat -c %s "$DUMP/$p.img")")
     if [[ "$want" == "$got" ]]; then pass "$p matches dump"; else info "[DIFF] $p live=${got:0:12} dump=${want:0:12}"; bad=$((bad+1)); fi
   done
   misc_snapshot locked
@@ -249,7 +318,7 @@ st_retail_lk() {
   STAGE retail-lk "lk_a <- route D retail lk (carrier=retus) + erase userdata/metadata: no Tracfone activation, offline setup"
   # Community "Variant 2" (docs/community-notes.md: unlock -> flash retus lk; P2 #65 on 4 phones, #31/#161). The unlock
   # state lives in seccfg, not lk; the retus lk drops the unlock-serial check, which only matters for a re-unlock after relock.
-  [[ "$(shasum -a 256 "$RETAIL_LK" | cut -d' ' -f1)" == "$RETAIL_LK_SHA" ]] || die "retail lk hash mismatch"
+  [[ "$(sha256sum "$RETAIL_LK" | cut -d' ' -f1)" == "$RETAIL_LK_SHA" ]] || die "retail lk hash mismatch"
   to_fastboot
   gate_fastboot flashing_unlocked
   [[ "$FB_SLOT" == a ]] || die "slot $FB_SLOT"
@@ -267,7 +336,7 @@ st_retail_lk() {
 st_setup() {
   STAGE setup "first boot OFFLINE, OTA off, IMEI check"
   in_fastboot && fastboot -s "$S" reboot >/dev/null 2>&1 || true
-  manual "No SIM, Wi-Fi OFF. Finish setup offline (retail lk: no activation page), enable Developer options + USB debugging, accept the Mac's key" || true
+  manual "No SIM, Wi-Fi OFF. Finish setup offline (retail lk: no activation page), enable Developer options + USB debugging, accept this computer's key" || true
   wait_setup 3600 || die "setup not completed"
   "$ROOT/scripts/phone.sh" offline "$S" || true
   "$ROOT/scripts/phone.sh" ota-off "$S" || die "ota-off failed"
@@ -358,7 +427,7 @@ st_boot_4b() {
 st_linux_shell() {
   STAGE linux-shell "rebuilt kernel + Linux initramfs -> first Linux USB shell"
   guard
-  [[ "$(stage_status boot-4b 2>/dev/null)" == done ]] || info "stage boot-4b is not recorded done"
+  [[ "$(lb_stage_status boot-4b 2>/dev/null)" == done ]] || info "stage boot-4b is not recorded done"
   flash_exp init_boot_a "$IMG_PROBE" "probe initramfs on rebuilt kernel" "$W/stock/init_boot.img"
   linux_probe linux-shell-rebuilt
   grep -q 'CONFIG_DEVTMPFS=y' "$L/linux-shell-rebuilt/config.txt" && pass "Linux on the rebuilt kernel (devtmpfs present)" \
@@ -395,7 +464,7 @@ st_p2_capture() {
   mkdir -p "$P2/nvram"
   local f; for f in $(rsh 'ls /mnt/vendor/nvdata/APCFG/APRDEB 2>/dev/null' | grep -i wifi); do
     adb -s "$S" exec-out "cat /mnt/vendor/nvdata/APCFG/APRDEB/$f" > "$P2/nvram/$f"; done
-  (cd "$P2/nvram" && shasum -a 256 * > SHA256SUMS 2>/dev/null) || true
+  (cd "$P2/nvram" && sha256sum * > SHA256SUMS 2>/dev/null) || true
   # battery, charger, thermal
   rsh 'for d in /sys/class/power_supply/*; do echo "== $d"; for f in $d/*; do [ -f $f ] && [ -r $f ] && echo "$(basename $f)=$(cat $f 2>/dev/null | head -c 200)"; done; done' > "$P2/power_supply.txt" || true
   rsh 'ls -ld /proc/mtk_battery_cmd /proc/mtk_battery* /sys/devices/platform/*charger* /sys/class/power_supply/*/device/driver 2>/dev/null; for f in /proc/mtk_battery_cmd/*; do echo "== $f"; cat $f 2>/dev/null | head -20; done' > "$P2/mtk_battery_cmd.txt" || true
@@ -434,13 +503,13 @@ LP_NAME=linux; LP_BYTES=3221225472; LP_FREE_FROM=13495800   # 3 GiB; first free 
 super_head() {  # $1 = tag: back up the LP metadata head of super from Android root, check it parses
   adb -s "$S" exec-out "dd if=/dev/block/by-name/super bs=1048576 count=1 2>/dev/null" > "$P2/super_head_$1.bin"
   python3 "$ROOT/linux/tools/lptool.py" check "$P2/super_head_$1.bin" >/dev/null || die "super head ($1) fails checksums"
-  shasum -a 256 "$P2/super_head_$1.bin" | tee -a "$P2/super_heads.sha256"
+  sha256sum "$P2/super_head_$1.bin" | tee -a "$P2/super_heads.sha256"
 }
 lp_verify() {  # $1 = head tag: linux = LP_BYTES of linear extents, no overlaps, all new space
   local h="$P2/super_head_$1.bin" t="$P2/linux_extents.txt"
   python3 "$ROOT/linux/tools/lptool.py" overlap "$h" || die "extent overlap in super metadata"
   python3 "$ROOT/linux/tools/lptool.py" map "$h" "$LP_NAME" > "$t" || die "$LP_NAME not mappable"
-  local total; total=$(awk '{s+=$2} END{print s*512}' "$t")
+  local total; total=$(awk '{s+=$2} END{printf "%.0f\n", s*512}' "$t")
   (( total == LP_BYTES )) || die "$LP_NAME is $total B, want $LP_BYTES"
   pass "$LP_NAME: $(wc -l < "$t" | tr -d ' ') linear extents, $total B, no overlaps (dm table in $t)"
 }
@@ -496,8 +565,8 @@ chooser_prev() {  # $1 = tag: chooser lines of the PREVIOUS boot (pstore console
   LC_ALL=C grep -aq 'Kernel panic' "$P2/pstore_$1.txt" && die "the $1 boot ended in a kernel panic (full log: $P2/pstore_$1.txt)" || true
 }
 live_matches() {  # $1 = partition, $2 = image: the live partition starts with the image's bytes
-  local n; n=$(stat -f%z "$2")
-  [[ "$(rsh "head -c $n /dev/block/by-name/$1 | sha256sum" | cut -c1-64)" == "$(shasum -a 256 "$2" | cut -c1-64)" ]]
+  local n; n=$(stat -c %s "$2")
+  [[ "$(rsh "head -c $n /dev/block/by-name/$1 | sha256sum" | cut -c1-64)" == "$(sha256sum "$2" | cut -c1-64)" ]]
 }
 reboot_android() {  # $1 = why
   adb -s "$S" reboot; sleep 8; wait_boot 300 || fail_boot "no Android after reboot ($1)" chooser-off; good_boot
@@ -591,7 +660,7 @@ st_chooser_linux() {
 st_rootfs_flash() {
   STAGE rootfs-flash "fastbootd: flash linux <- Debian trixie ext4 (sparse)"
   [[ -f "$DEB_SIMG" ]] || die "missing $DEB_SIMG (linux/debian/build.sh)"
-  [[ "$(xxd -p -l 4 "$DEB_SIMG")" == 3aff26ed ]] || die "$DEB_SIMG is not an Android sparse image"
+  [[ "$(od -An -tx1 -N4 "$DEB_SIMG" | tr -d ' \n')" == 3aff26ed ]] || die "$DEB_SIMG is not an Android sparse image"
   [[ "$(cat "$W/debian/debian.serial" 2>/dev/null)" == "$S" ]] \
     || die "$DEB_SIMG was built for '$(cat "$W/debian/debian.serial" 2>/dev/null)', not $S (VEGAS_SERIAL=$S linux/debian/build.sh)"
   # the rescue root holds the only copy init.linux reads of the main root's anchor/uuid: never flash one without it
@@ -606,7 +675,7 @@ st_rootfs_flash() {
   [[ "$(fbv "is-logical:$LP_NAME")" == yes ]] || die "$LP_NAME is not logical"
   confirm "FLASH $S" "fastbootd flash $LP_NAME <- $(basename "$DEB_SIMG") ($(du -h "$DEB_SIMG" | cut -f1) sparse)"
   fastboot -s "$S" flash "$LP_NAME" "$DEB_SIMG" || die "flash $LP_NAME failed"
-  echo "$(date '+%F %T') $LP_NAME $(shasum -a 256 "$DEB_SIMG" | cut -c1-16) debian" >> "$L/flashes.txt"
+  echo "$(date '+%F %T') $LP_NAME $(sha256sum "$DEB_SIMG" | cut -c1-16) debian" >> "$L/flashes.txt"
   fastboot -s "$S" reboot >/dev/null 2>&1 || true
   wait_boot 300 || fail_boot "no Android after rootfs flash" lp-delete
   good_boot; is_root || die "no root"
@@ -669,13 +738,13 @@ st_android_capture() {  # read-only; needs root. Everything Debian needs from An
   for p in fuelgauged wlan_assistant wmt_launcher; do rsh "cat /proc/\$(pidof $p)/maps" | awk '{print $6}' | grep '^/' >> "$d/maps.txt" || true; done
   sort -u "$d/maps.txt" | grep -E '^/apex/|^/system/lib64/' > "$rt/files.txt"
   while read -r f; do mkdir -p "$rt$(dirname "$f")"; rcat "$f" > "$rt$f"
-    [[ "$(head -c4 "$rt$f" | xxd -p)" == 7f454c46 ]] || die "copy of $f is not an ELF (read failed?)"; done < "$rt/files.txt"
+    [[ "$(head -c4 "$rt$f" | od -An -tx1 | tr -d ' \n')" == 7f454c46 ]] || die "copy of $f is not an ELF (read failed?)"; done < "$rt/files.txt"
   chmod 755 "$rt/apex/com.android.runtime/bin/linker64"
   adb -s "$S" exec-out "cat /linkerconfig/ld.config.txt" > "$rt/ld.config.android.txt"
   # gauge state (nvcfg/fg) and Wi-Fi NVRAM: COPIES, read-only. Debian uses these copies, never the NV partitions.
   for f in $(rsh 'ls /mnt/vendor/nvcfg/fg/'); do rcat "/mnt/vendor/nvcfg/fg/$f" > "$d/nvcfg_fg/$f"; done
   for f in WIFI WIFI_CUSTOM WIFI_VEGAS; do rcat "/mnt/vendor/nvdata/APCFG/APRDEB/$f" > "$d/nvram/$f"; done
-  (cd "$d/nvram" && shasum -a 256 WIFI* > SHA256SUMS)
+  (cd "$d/nvram" && sha256sum WIFI* > SHA256SUMS)
   rsh 'for f in /sys/module/qpnp_adaptive_charge/parameters/* /proc/mtk_battery_cmd/*; do echo "$f=$(cat $f)"; done' > "$d/charge_nodes.txt" || true
   info "Moto cap (charging_upper_limit): $(ash content query --uri content://com.motorola.batteryconfiguration/config | grep -oE 'charging_upper_limit=-?[0-9]+' || echo unknown)"
   pass "runtime closure: $(wc -l < "$rt/files.txt") files in $rt; gauge state: $(ls "$d/nvcfg_fg" | paste -sd' ' -)"
@@ -693,10 +762,10 @@ st_state_e() {
   guard
   [[ -f "$IMG_CHOOSER_E" ]] || die "missing $IMG_CHOOSER_E (linux/initramfs/build_chooser.sh e $S)"
   [[ -n "$(STOCK_IB)" ]] || die "no stock init_boot archived for $S"
-  [[ "$(stage_status android-capture 2>/dev/null)" == done ]] || die "run android-capture first (it needs root, which state E removes)"
+  [[ "$(lb_stage_status android-capture 2>/dev/null)" == done ]] || die "run android-capture first (it needs root, which state E removes)"
   need_bootok
   in_adb || die "start from Android"
-  local esha; esha=$(shasum -a 256 "$IMG_CHOOSER_E" | cut -c1-16)
+  local esha; esha=$(sha256sum "$IMG_CHOOSER_E" | cut -c1-16)
   if ! is_root && [[ "$(grep ' init_boot_a ' "$L/flashes.txt" 2>/dev/null | tail -1 | awk '{print $4}')" == "$esha" ]]; then
     info "unrooted and the last init_boot_a flash was this E image ($esha): no flash (state-e-check verifies it from Debian)"
   else
@@ -718,10 +787,10 @@ st_state_e_check() {  # no flash: Vol-up -> Debian; from Debian (read-only) chec
   wait_linux_usb || { wait_boot 900 && { good_boot; die "Debian not reached (key missed?); rerun --only state-e-check"; }; fail_boot "neither Debian nor Android" root-on; }
   local i; for i in $(seq 1 100); do ssh_deb true 2>/dev/null && break; sleep 3; done   # ~5 min: sshd may start late (Wi-Fi, first boot)
   ssh_deb true || die "no SSH to Debian"
-  local n; n=$(stat -f%z "$IMG_CHOOSER_E")
+  local n; n=$(stat -c %s "$IMG_CHOOSER_E")
   # by-PARTNAME lookup; every access below is a read
   local pdev='pdev() { for u in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$u" && echo /dev/$(basename $(dirname $u)); done; true; }'
-  [[ "$(ssh_deb "$pdev; head -c $n \$(pdev init_boot_a) | sha256sum" | cut -c1-64)" == "$(shasum -a 256 "$IMG_CHOOSER_E" | cut -c1-64)" ]] \
+  [[ "$(ssh_deb "$pdev; head -c $n \$(pdev init_boot_a) | sha256sum" | cut -c1-64)" == "$(sha256sum "$IMG_CHOOSER_E" | cut -c1-64)" ]] \
     && pass "init_boot_a holds the state-E chooser" || die "init_boot_a does not match $IMG_CHOOSER_E"
   ssh_deb "$pdev; dd if=\$(pdev misc) bs=4096 count=1 2>/dev/null" > "$L/misc_state_e.img"
   python3 "$ROOT/linux/tools/bootctrl.py" "$L/misc_state_e.img" | tee -a "$L/bootctrl.txt"
@@ -778,7 +847,7 @@ VD_LOCAL="$W/vegasdisk"; VD_PHONE=/data/local/tmp/vegasdisk
 DD_DIR=/data/vegas; POC_DIR=/data/vegas-poc; DD="$L/datadisk"
 DEB_PDEV='pdev() { for u in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$u" && echo /dev/$(basename $(dirname $u)); done; true; }'
 vd_push() {   # the same static binary runs in Android, the initramfs and Debian
-  [[ -x "$VD_LOCAL" ]] || die "missing $VD_LOCAL (orb -m vegas-kbuild aarch64-linux-gnu-gcc -static -Os -o linux/work/vegasdisk linux/tools/vegasdisk.c)"
+  [[ -x "$VD_LOCAL" ]] || die "missing $VD_LOCAL (aarch64-linux-gnu-gcc -static -Os -o linux/work/vegasdisk linux/tools/vegasdisk.c)"
   adb -s "$S" push "$VD_LOCAL" "$VD_PHONE" >/dev/null || die "push vegasdisk"
   rsh "chmod 755 $VD_PHONE"
 }
@@ -815,7 +884,7 @@ st_datadisk_poc() {
   vd_android "verify $POC_DIR" >/dev/null
   local n=$((8 << 20)) s1 s2
   head -c $n /dev/urandom > "$DD/pat1"; head -c $n /dev/urandom > "$DD/pat2"
-  s1=$(shasum -a 256 < "$DD/pat1" | cut -c1-64); s2=$(shasum -a 256 < "$DD/pat2" | cut -c1-64)
+  s1=$(sha256sum < "$DD/pat1" | cut -c1-64); s2=$(sha256sum < "$DD/pat2" | cut -c1-64)
   adb -s "$S" push "$DD/pat1" /data/local/tmp/vd_pat1 >/dev/null
   vd_android "map /dev/block/by-name/userdata $VD_ANCHOR $VD_UUID vdpoc" >/dev/null
   rsh "dd if=/data/local/tmp/vd_pat1 of=/dev/mapper/vdpoc bs=1048576 conv=fsync 2>&1 | tail -1"
@@ -931,7 +1000,7 @@ st_deb_update() {  # no token: writes only Debian's booted root
   STAGE deb-update "copy linux/debian/overlay + the property shim into the running Debian; daemon-reload"
   ssh_deb true 2>/dev/null || { in_adb || die "start from Android or a running Debian"; deb_up "deb-update: Debian boot"; }
   local troot; troot=$(ssh_deb 'findmnt -n -o SOURCE /'); info "target root: $troot"
-  COPYFILE_DISABLE=1 tar -C "$ROOT/linux/debian/overlay" --no-mac-metadata --exclude ./etc/fstab \
+  tar -C "$ROOT/linux/debian/overlay" --exclude ./etc/fstab \
       --exclude __pycache__ --exclude '*.pyc' -cf - . \
     | ssh_deb 'tar -C / --no-same-owner -xf - 2>&1 | grep -v "Ignoring unknown extended header" || true'
   [[ -s "$W/propshim/libpropshim.so" ]] && ssh_deb 'install -D -m 644 /dev/stdin /odm/lib64/libpropshim.so' < "$W/propshim/libpropshim.so"
@@ -963,7 +1032,7 @@ st_deb_update() {  # no token: writes only Debian's booted root
   fi
   # vegas-keys/vegas-away: screen UI key daemon and Away's boot rules (main root only through their Conditions)
   ssh_deb 'chmod 755 /usr/lib/vegas/*; systemctl daemon-reload
-    systemctl enable vegas-thermal vegas-diskgrow vegas-fuelgauged vegas-chargeguard.timer vegas-wifi vegas-bootok vegas-sway vegas-keys vegas-away 2>&1 | grep -v "^Created" || true
+    systemctl enable vegas-thermal vegas-diskgrow vegas-fuelgauged vegas-chargeguard.timer vegas-wifi vegas-bootok vegas-sway vegas-keys vegas-away vegas-poweroff-flag 2>&1 | grep -v "^Created" || true
     systemctl disable serial-getty@ttyGS0 wpa_supplicant@wlan0 2>/dev/null || true; systemctl --failed --no-legend'
   info "sway config, vegas-keys and the screen session take effect at the next boot (never swaymsg reload, D10)"
   # the chooser's boot-failure counter needs vegas-bootok on the MAIN root (state-e/root-on refuse to flash without it)
@@ -982,7 +1051,7 @@ if [[ -n "$ONLY" ]]; then "st_${ONLY//-/_}"; echo "######## linux_b $S finished 
 for st in "${STAGES[@]}"; do
   [[ "$st" == "$FROM" ]] && started=1
   ((started)) || continue
-  [[ "$(stage_status "$st" 2>/dev/null)" == done && -z "$FROM" ]] && { info "stage $st already done (use --from/--only to redo)"; continue; }
+  [[ "$(lb_stage_status "$st" 2>/dev/null)" == done && -z "$FROM" ]] && { info "stage $st already done (use --from/--only to redo)"; continue; }
   "st_${st//-/_}"
 done
 echo "######## linux_b $S finished (${FROM:-all})"

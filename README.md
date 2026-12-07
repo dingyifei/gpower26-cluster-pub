@@ -1,5 +1,8 @@
 # gpower26-cluster-pub
 
+> **Linux port** of this repo (upstream `308a30f`): runs from a Linux computer instead of a Mac. Setup, the VM
+> replacements and what changed: [LINUX.md](LINUX.md).
+
 Tooling that turns Motorola moto g power (2026) phones (XT2617V, product `vegas`, MediaTek MT6835) into a small phone
 cluster, driven from a Mac over adb and fastboot. It is mostly bash, plus two terminal dashboards and a Debian image
 that boots on the phone.

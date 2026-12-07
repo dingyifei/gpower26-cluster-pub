@@ -5,7 +5,9 @@
 #   ::stage <name> start|done|fail|skip [msg]
 #   ::confirm <token>|<text>     -> reads one line from stdin; must equal <token> (token may contain spaces)
 #   ::manual <text>              -> reads one line from stdin (Enter = done, "skip" = skip)
-# Per-phone stage state: logs/<serial>/stages.json  {"route": "...", "stages": {name: {status, ts, msg}}}
+# Per-phone stage state: logs/<serial>/stages.json  {"route": "...", "stages": {name: {status, ts, msg, route}}}
+# All routes share this file and some stage names (preflight, setup, root), so each entry records the route that
+# wrote it (entries written before 2026-11-26 have none).
 
 : "${ROOT:?ROOT must be set before sourcing lib.sh}"
 
@@ -35,7 +37,7 @@ fbv()  {
 }
 is_root() { [[ "$(ash id 2>/dev/null)" == *uid=0* ]]; }
 in_adb() { adb devices | awk 'NR>1 && $2=="device"{print $1}' | grep -qx "$S"; }
-# Concurrent `fastboot devices` calls on macOS can miss a phone (USB claim race, seen 2026-11-20): retry before "no".
+# Concurrent `fastboot devices` calls can miss a phone (USB claim race, seen on macOS 2026-11-20): retry before "no".
 in_fastboot() {
   local i; for i in 1 2 3 4 5; do
     fastboot devices 2>/dev/null | awk '{print $1}' | grep -qx "$S" && return 0
@@ -72,7 +74,9 @@ if os.path.exists(f):
     try: d = json.load(open(f))
     except Exception: d = {}
 if route: d["route"] = route
-d.setdefault("stages", {})[name] = {"status": status, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "msg": msg}
+e = {"status": status, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "msg": msg}
+if route: e["route"] = route
+d.setdefault("stages", {})[name] = e
 tmp = f + ".tmp"; json.dump(d, open(tmp, "w"), indent=1); os.replace(tmp, f)
 PY
 }
@@ -97,12 +101,22 @@ info() { printf '  %s\n' "$*"; }
 # FARM_CONFIRM (newline-separated, from --confirm "<token>", given only on the human's explicit go-ahead);
 # manual steps return immediately and the caller polls for the condition instead.
 FARM_AUTO="${FARM_AUTO:-0}"; FARM_CONFIRM="${FARM_CONFIRM:-}"
-# confirm <token> <text>: the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
+# Typed tokens are OFF by default in this copy (the owner's choice, 2026-11-27): a token for the phone being run
+# ("<KIND> $S": FLASH, UNLOCK, ERASE, DOWNGRADE, FLASHFW, UPGRADE with the serial the script was started on) is
+# accepted by itself and logged as "::confirmed ... (auto)". VEGAS_ASK=1 brings the typed prompt back. Unchanged:
+# a token without this phone's serial is still typed, and --auto mode (FARM_AUTO=1) still needs --confirm.
+VEGAS_ASK="${VEGAS_ASK:-0}"
+# confirm <token> <text>: with VEGAS_ASK=1, the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
 confirm() {
   local token="$1"; shift
   if [[ "$FARM_AUTO" == 1 ]]; then
     grep -qxF "$token" <<<"$FARM_CONFIRM" || die "auto mode: '$token' was not pre-confirmed (pass --confirm \"$token\")"
     printf '::confirmed %s|%s (pre-supplied)\n' "$token" "$*"; return 0
+  fi
+  if [[ "$VEGAS_ASK" != 1 && -n "${S:-}" && "$token" == *" $S" ]]; then
+    printf '::confirmed %s|%s (auto)\n' "$token" "$*"
+    printf '>>> %s\n>>> %s: confirmed by default (VEGAS_ASK=1 asks to type it)\n' "$*" "$token"
+    return 0
   fi
   printf '::confirm %s|%s\n' "$token" "$*"
   printf '>>> %s\n>>> type exactly: %s\n' "$*" "$token"

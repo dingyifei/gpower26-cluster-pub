@@ -28,7 +28,7 @@ PHONE="$ROOT/scripts/phone.sh"
 BUILD=$(sh getprop ro.build.display.id | grep -oE 'W1WEOS[0-9.-]+' | head -1)
 STOCK="$ROOT/backups/${S}_${BUILD}_init_boot_a.stock.img"
 KSU="$ROOT/backups/${S}_${BUILD}_init_boot_ksu.img"
-sha(){ shasum -a 256 "$1" | cut -c1-16; }
+sha(){ sha256sum "$1" | cut -c1-16; }
 
 echo "== preconditions ($S, $BUILD, mode=$MODE) =="
 [ -n "$BUILD" ] || { echo "cannot read build"; exit 1; }
@@ -43,7 +43,7 @@ IS_ROOT=0; [[ "$(sh id)" == *uid=0* ]] && IS_ROOT=1
 if [ "$MODE" = unroot ]; then IMG="$STOCK"; [ $IS_ROOT = 1 ] || echo "  note: phone is already unrooted (adb is not root)"
 else IMG="$KSU"; [ $IS_ROOT = 0 ] || echo "  note: phone is already rooted"; fi
 if [ $IS_ROOT = 1 ]; then
-  live=$(sh "head -c $(stat -f %z "$IMG") /dev/block/by-name/init_boot_a | sha256sum" | cut -c1-16)
+  live=$(sh "head -c $(stat -c %s "$IMG") /dev/block/by-name/init_boot_a | sha256sum" | cut -c1-16)
   echo "  live init_boot_a: $live  (stock $(sha "$STOCK"), ksu $(sha "$KSU"))"
 fi
 echo "  would flash init_boot_a <- $(basename "$IMG") ($(sha "$IMG"))"

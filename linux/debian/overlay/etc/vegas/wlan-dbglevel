@@ -1,0 +1,7 @@
+# Wi-Fi driver log level under Debian (LINUX.md fix 7). /usr/lib/vegas/wifi-up adds the DbgLevel lines below to
+# Debian's copy of /vendor/firmware/wifi.cfg at Wi-Fi start; other lines are ignored. Takes effect at the next boot.
+#   DbgLevelN "<module> <mask>"   N = 0..9; module 0xFFFFFFFF = all modules, 0xFFFFFFFE = all back to the default
+#   mask bits: 0x01 error, 0x02 warn, 0x04 state, 0x08 event, 0x10 trace, 0x20 info, 0x40 loud
+# 0x0F keeps error, warn, state and event and drops info (link statistics every 0.5 s, packet traces).
+# Remove this file (or the line) and reboot for the driver's default, info on: about 11 [wlan] lines a second.
+DbgLevel0 "0xFFFFFFFF 0x0F"

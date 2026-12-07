@@ -1,0 +1,241 @@
+SYSVIPC.patch (2026-11-28): System V IPC in the kernel (LINUX.md fix 9). fragment.config turns on CONFIG_SYSVIPC;
+linux/kernel/sysvipc-kabi.patch (applied to common/ by build.sh b) keeps task_struct's layout and the symbol CRCs
+stock by putting sysvsem/sysvshm in KABI reserve slots 1-3; build.sh pins the release string with .scmversion.
+New linux/kernel/sysvipc-test.py checks shm/sem/msg under Debian. Apply after POWEROFF.patch with patch -p1.
+
+diff -ruN a/linux/kernel/build.sh b/linux/kernel/build.sh
+--- a/linux/kernel/build.sh	2026-11-28 21:15:15.012676391 -0800
++++ b/linux/kernel/build.sh	2026-11-28 21:36:57.109990270 -0800
+@@ -19,6 +19,23 @@
+ EXPECT=9b2308ac0ad616788fb57ba688aa07f0ff221355
+ 
+ [ "$(git -C "$ACK/common" rev-parse HEAD)" = "$EXPECT" ] || { echo "common/ is not at $EXPECT" >&2; exit 1; }
++# Source patches (linux/kernel/*.patch, e.g. sysvipc-kabi.patch) go into common/'s work tree; HEAD stays $EXPECT.
++# b: applied. stock: taken out again, so the control build is the untouched source. Nothing else may differ.
++want=""
++for p in "$HERE"/*.patch; do
++  [ -e "$p" ] || continue
++  if git -C "$ACK/common" apply --reverse --check "$p" 2>/dev/null; then on=1; else on=0; fi
++  if [ "$VARIANT" = b ]; then
++    [ "$on" = 1 ] || { git -C "$ACK/common" apply "$p"; echo "applied $(basename "$p") to common/"; }
++    want="$want $(sed -n 's#^+++ b/##p' "$p")"
++  elif [ "$on" = 1 ]; then git -C "$ACK/common" apply --reverse "$p"; echo "took $(basename "$p") out of common/ (control build)"; fi
++done
++have=$(git -C "$ACK/common" status --porcelain -uno | awk '{print $2}' | LC_ALL=C sort -u | xargs)
++want=$(echo $want | tr ' ' '\n' | LC_ALL=C sort -u | xargs)
++[ "$have" = "$want" ] || { echo "common/ work tree: changed '$have', expected '$want'" >&2; exit 1; }
++# A patched tree would make the release "...-g9b2308ac0ad6-dirty", and Debian's modules sit in /lib/modules/<release>.
++# .scmversion (read first by scripts/setlocalversion) pins the clean tree's suffix, so uname -r stays the same.
++if [ -n "$want" ]; then echo "-g${EXPECT:0:12}" > "$ACK/common/.scmversion"; else rm -f "$ACK/common/.scmversion"; fi
+ CLANG=$ACK/prebuilts/clang/host/linux-x86/clang-r450784e/bin
+ export PATH=$CLANG:$ACK/prebuilts/build-tools/linux-x86/bin:$ACK/prebuilts/kernel-build-tools/linux-x86/bin:$PATH
+ # Match the stock version string: 5.15.180-android13-8-00018-g9b2308ac0ad6-ab14563692
+@@ -30,7 +47,8 @@
+ if [ "$VARIANT" = b ]; then
+   "$ACK/common/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$HERE/fragment.config"
+   "${MK[@]}" olddefconfig
+-  for o in DEVTMPFS FHANDLE AUTOFS_FS; do grep -q "^CONFIG_$o=y" "$OUT/.config" || { echo "CONFIG_$o did not stick" >&2; exit 1; }; done
++  ! grep -q '^CONFIG_IPC_NS=y' "$OUT/.config" || { echo "CONFIG_IPC_NS came on (the fragment keeps it off)" >&2; exit 1; }
++  for o in DEVTMPFS FHANDLE AUTOFS_FS SYSVIPC; do grep -q "^CONFIG_$o=y" "$OUT/.config" || { echo "CONFIG_$o did not stick" >&2; exit 1; }; done
+ fi
+ 
+ # Config drift report vs the stock embedded config (ignore toolchain/version lines). Byte order (LC_ALL=C): with a
+diff -ruN a/linux/kernel/fragment.config b/linux/kernel/fragment.config
+--- a/linux/kernel/fragment.config	2026-11-28 21:15:26.022373595 -0800
++++ b/linux/kernel/fragment.config	2026-11-28 21:59:43.115235101 -0800
+@@ -9,6 +9,12 @@
+ CONFIG_AUTOFS_FS=y
+ CONFIG_TMPFS_POSIX_ACL=y
+ 
++# System V IPC for Debian (shmget/shmat, semget, msgget; ipcs/ipcmk). Upstream it adds 24 bytes in the middle of
++# task_struct; sysvipc-kabi.patch (applied to common/ by build.sh b) moves them into task_struct's KABI reserve
++# slots 1-3, so layout and CRCs stay stock. IPC namespaces (CLONE_NEWIPC, containers) and POSIX mqueues stay off.
++CONFIG_SYSVIPC=y
++# CONFIG_IPC_NS is not set
++
+ # keep every symbol exported so stock modules (and later our own) resolve; GKI trims to the vendor list
+ # CONFIG_TRIM_UNUSED_KSYMS is not set
+ # self-built kernel cannot verify Google-signed modules; system_dlkm on vegas has none, but keep it off
+diff -ruN a/linux/kernel/sysvipc-kabi.patch b/linux/kernel/sysvipc-kabi.patch
+--- a/linux/kernel/sysvipc-kabi.patch	1969-12-31 16:00:00.000000000 -0800
++++ b/linux/kernel/sysvipc-kabi.patch	2026-11-28 21:59:43.115296226 -0800
+@@ -0,0 +1,52 @@
++diff --git a/include/linux/sched.h b/include/linux/sched.h
++index 9c315023a..95571f104 100644
++--- a/include/linux/sched.h
+++++ b/include/linux/sched.h
++@@ -1073,10 +1073,7 @@ struct task_struct {
++ 
++ 	struct nameidata		*nameidata;
++ 
++-#ifdef CONFIG_SYSVIPC
++-	struct sysv_sem			sysvsem;
++-	struct sysv_shm			sysvshm;
++-#endif
+++	/* SYSVIPC: sysvsem and sysvshm are in the KABI reserve slots below (vegas sysvipc-kabi.patch) */
++ #ifdef CONFIG_DETECT_HUNG_TASK
++ 	unsigned long			last_switch_count;
++ 	unsigned long			last_switch_time;
++@@ -1508,9 +1505,35 @@ struct task_struct {
++ 	struct callback_head		l1d_flush_kill;
++ #endif
++ 
+++#if defined(CONFIG_SYSVIPC) && !defined(CONFIG_ANDROID_KABI_RESERVE)
+++#error "vegas sysvipc-kabi.patch: SYSVIPC needs CONFIG_ANDROID_KABI_RESERVE (its fields use the reserve slots)"
+++#endif
+++#if defined(CONFIG_SYSVIPC) && !defined(__GENKSYMS__)
+++	/*
+++	 * vegas sysvipc-kabi.patch: System V IPC on a GKI kernel built with SYSVIPC=n. Upstream puts these
+++	 * 24 bytes after ->nameidata, which moves every later field and breaks the prebuilt vendor modules.
+++	 * Here they reuse reserve slots 1-3: same size, same offsets, and genksyms still sees the three
+++	 * reserves, so the exported symbol CRCs stay those of the stock kernel.
+++	 */
+++	union {
+++		struct {
+++			struct sysv_sem		sysvsem;
+++			struct sysv_shm		sysvshm;
+++		};
+++		struct {
+++			ANDROID_KABI_RESERVE(1);
+++			ANDROID_KABI_RESERVE(2);
+++			ANDROID_KABI_RESERVE(3);
+++		};
+++		__ANDROID_KABI_CHECK_SIZE_ALIGN(ANDROID_KABI_RESERVE(1); ANDROID_KABI_RESERVE(2);
+++						ANDROID_KABI_RESERVE(3),
+++						struct sysv_sem sysvsem; struct sysv_shm sysvshm);
+++	};
+++#else
++ 	ANDROID_KABI_RESERVE(1);
++ 	ANDROID_KABI_RESERVE(2);
++ 	ANDROID_KABI_RESERVE(3);
+++#endif
++ 	ANDROID_KABI_RESERVE(4);
++ 	ANDROID_KABI_RESERVE(5);
++ 	ANDROID_KABI_RESERVE(6);
+diff -ruN a/linux/kernel/sysvipc-test.py b/linux/kernel/sysvipc-test.py
+--- a/linux/kernel/sysvipc-test.py	1969-12-31 16:00:00.000000000 -0800
++++ b/linux/kernel/sysvipc-test.py	2026-11-28 21:59:43.115419137 -0800
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""System V IPC check for the vegas kernel (fragment.config CONFIG_SYSVIPC=y, sysvipc-kabi.patch).
++
++Run on the phone's Debian:  ssh root@<phone> python3 - < linux/kernel/sysvipc-test.py
++Uses only libc through ctypes (no packages). Each part creates a private IPC object, uses it across a fork,
++and removes it again. Exit 0 = all of shm, sem and msg work; with SYSVIPC off the first call fails with ENOSYS.
++"""
++import ctypes
++import ctypes.util
++import os
++import sys
++
++libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
++IPC_PRIVATE, IPC_CREAT, IPC_RMID = 0, 0o1000, 0
++C = ctypes
++for fn, res, args in (("shmget", C.c_int, [C.c_int, C.c_size_t, C.c_int]),
++                      ("shmat", C.c_void_p, [C.c_int, C.c_void_p, C.c_int]),
++                      ("shmdt", C.c_int, [C.c_void_p]),
++                      ("shmctl", C.c_int, [C.c_int, C.c_int, C.c_void_p]),
++                      ("semget", C.c_int, [C.c_int, C.c_int, C.c_int]),
++                      ("semop", C.c_int, [C.c_int, C.c_void_p, C.c_size_t]),
++                      ("msgget", C.c_int, [C.c_int, C.c_int]),
++                      ("msgsnd", C.c_int, [C.c_int, C.c_void_p, C.c_size_t, C.c_int]),
++                      ("msgrcv", C.c_ssize_t, [C.c_int, C.c_void_p, C.c_size_t, C.c_long, C.c_int]),
++                      ("msgctl", C.c_int, [C.c_int, C.c_int, C.c_void_p])):
++    getattr(libc, fn).restype, getattr(libc, fn).argtypes = res, args
++fails = 0
++
++
++def check(name, ok, detail=""):
++    global fails
++    print(f"{'PASS' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
++    fails += not ok
++
++
++def err():
++    e = ctypes.get_errno()
++    return f"errno {e} ({os.strerror(e)})"
++
++
++# --- shared memory: the child writes, the parent reads the same page ---
++shmid = libc.shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0o600)
++check("shmget", shmid >= 0, f"id {shmid}" if shmid >= 0 else err())
++if shmid >= 0:
++    addr = libc.shmat(shmid, None, 0)
++    ok = addr not in (None, ctypes.c_void_p(-1).value)
++    check("shmat", ok, hex(addr) if ok else err())
++    if ok:
++        buf = (ctypes.c_char * 64).from_address(addr)
++        msg = b"vegas sysv shm %d" % os.getpid()
++        pid = os.fork()
++        if pid == 0:
++            buf.value = msg
++            os._exit(0)
++        os.waitpid(pid, 0)
++        check("shm shared across fork", buf.value == msg, repr(buf.value))
++        libc.shmdt(ctypes.c_void_p(addr))
++    r = libc.shmctl(shmid, IPC_RMID, None)
++    check("shmctl IPC_RMID", r == 0, "" if r == 0 else err())
++
++
++# --- semaphore: the child posts, the parent waits for it ---
++class Sembuf(ctypes.Structure):
++    _fields_ = [("sem_num", ctypes.c_ushort), ("sem_op", ctypes.c_short), ("sem_flg", ctypes.c_short)]
++
++
++semid = libc.semget(IPC_PRIVATE, 1, IPC_CREAT | 0o600)
++check("semget", semid >= 0, f"id {semid}" if semid >= 0 else err())
++if semid >= 0:
++    pid = os.fork()
++    if pid == 0:
++        libc.semop(semid, ctypes.byref(Sembuf(0, 1, 0)), 1)
++        os._exit(0)
++    r = libc.semop(semid, ctypes.byref(Sembuf(0, -1, 0)), 1)   # blocks until the child's +1
++    os.waitpid(pid, 0)
++    check("semop across fork", r == 0, "" if r == 0 else err())
++    check("semctl IPC_RMID", libc.semctl(semid, 0, IPC_RMID) == 0)
++
++
++# --- message queue: the child sends, the parent receives ---
++MTEXT = 32
++
++
++class Msg(ctypes.Structure):
++    _fields_ = [("mtype", ctypes.c_long), ("mtext", ctypes.c_char * MTEXT)]
++
++
++qid = libc.msgget(IPC_PRIVATE, IPC_CREAT | 0o600)
++check("msgget", qid >= 0, f"id {qid}" if qid >= 0 else err())
++if qid >= 0:
++    pid = os.fork()
++    if pid == 0:
++        m = Msg(1, b"vegas sysv msg")
++        libc.msgsnd(qid, ctypes.byref(m), MTEXT, 0)
++        os._exit(0)
++    m = Msg()
++    n = libc.msgrcv(qid, ctypes.byref(m), MTEXT, 0, 0)
++    os.waitpid(pid, 0)
++    check("msgsnd/msgrcv across fork", n > 0 and m.mtext == b"vegas sysv msg", repr(m.mtext))
++    check("msgctl IPC_RMID", libc.msgctl(qid, IPC_RMID, None) == 0)
++
++for f in ("shmmax", "shmall", "sem", "msgmax"):
++    try:
++        print(f"/proc/sys/kernel/{f} = {open('/proc/sys/kernel/' + f).read().split()}")
++    except OSError as e:
++        print(f"/proc/sys/kernel/{f}: {e}")
++print("sysvipc-test:", "OK" if fails == 0 else f"{fails} failure(s)")
++sys.exit(1 if fails else 0)
+diff -ruN a/linux/README.md b/linux/README.md
+--- a/linux/README.md	2026-11-28 21:59:31.326486845 -0800
++++ b/linux/README.md	2026-11-28 21:59:43.112599739 -0800
+@@ -36,7 +36,10 @@
+ 2. **Kernel** (VM):
+    - `linux/kernel/build.sh stock` is the control build with `gki_defconfig`. Its `config.diff` against the stock
+      embedded config should be empty.
+-   - `linux/kernel/build.sh b` adds `linux/kernel/fragment.config`.
++   - `linux/kernel/build.sh b` adds `linux/kernel/fragment.config`, and applies `linux/kernel/*.patch` to the source
++     work tree. Today that is `sysvipc-kabi.patch`: `CONFIG_SYSVIPC=y` with its `task_struct` fields in the KABI
++     reserve slots, so the layout stays stock (LINUX.md fix 9). Under Debian, check it with
++     `ssh root@<phone> python3 - < linux/kernel/sysvipc-test.py`.
+ 3. **Gate**, both must pass before any flash:
+    - `linux/tools/modcrc.py linux/work/kernel/<variant>/Module.symvers linux/work/stock/vendor_ramdisk linux/work/stock/vendor_dlkm`
+      must show 0 mismatch and 0 missing, for `stock` (positive control) and for `b`.

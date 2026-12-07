@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build keyboard v2 (design page "Vegas Touch UI" draft 6, Keyboard v2; spec 6.2): wvkbd 0.21 with our layout,
-# installed on the phone as /usr/bin/wvkbd-vegas. Runs natively in the arm64 Debian VM, no sudo:
-#   orb -m vegas-deb linux/ui-src/wvkbd/build.sh
-# Build deps (once, in the VM): sudo apt-get install build-essential pkg-config libwayland-dev libwayland-bin \
+# installed on the phone as /usr/bin/wvkbd-vegas. Runs natively in arm64 Debian, no sudo; on Linux in the
+# vegas-deb chroot (Linux port of the arm64 VM):
+#   linux/host/vegas-deb.sh run linux/ui-src/wvkbd/build.sh
+# Build deps (once, in the VM; the vegas-deb chroot has them): sudo apt-get install build-essential pkg-config libwayland-dev libwayland-bin \
 #   libxkbcommon-dev libpango1.0-dev libcairo2-dev dpkg-dev
 # Source: the vendored tree linux/work/ref/moto-g-power-2025-omarchy/vendor/wvkbd (0.21 + upstream e14b53a, plus an
 # opt-in WVKBD_IMMEDIATE_DRAW=1 patch) if present, else the upstream v0.21 tarball pinned by sha256. WVKBD_SRC=<dir>
@@ -19,7 +20,7 @@ TARBALL_URL=https://github.com/jjsullivan5196/wvkbd/archive/refs/tags/v0.21.tar.
 TARBALL_SHA=e0a88358cf5a76f812a766f9323a2633da1297bfb11a1e38d420689efdd26f9d
 VENDORED=$REPO/linux/work/ref/moto-g-power-2025-omarchy/vendor/wvkbd
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1763856000}   # 2025-11-23 00:00 UTC: fixed mtimes in the .deb/tar
-[ "$(uname -m)" = aarch64 ] || { echo "build.sh: run it in the arm64 VM (orb -m vegas-deb ...)" >&2; exit 1; }
+[ "$(uname -m)" = aarch64 ] || { echo "build.sh: run it in arm64 Debian: linux/host/vegas-deb.sh run linux/ui-src/wvkbd/build.sh" >&2; exit 1; }
 
 mkdir -p "$OUT"; rm -rf "$OUT/src" "$OUT/pkg" "$OUT/pkgwork"
 if [ -n "${WVKBD_SRC:-}" ]; then SRC=$WVKBD_SRC; ORIGIN="WVKBD_SRC=$SRC"

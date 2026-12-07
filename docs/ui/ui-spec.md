@@ -486,13 +486,17 @@ not inherit sway's -1000 OOM score).
 ### 5.3 Power menu - `/usr/lib/vegas/vegas-menu <full|full-prog|short> <upright|landscape>` (bemenu 0.6.15)
 - `BEMENU_BACKEND=wayland bemenu -l 8 -b -W 1.0 -H 50 -p 'Power · volume keys move, Power selects'
   --fn 'JetBrains Mono 15'` plus colours (`--tb/--nb #0F151C`, `--tf #F0B429`, `--hb #F0B429 --hf #1C1400`, `--nf #D5DBE3`).
-  Rows 150 px (= `-H 50` at scale 3; planned, unmeasured). Landscape: `-H 36` (108 px) so all rows fit.
+  Rows 150 px (= `-H 50` at scale 3; planned, unmeasured). Landscape: `-H 34` (102 px) so all rows fit
+  ([CHANGED 2026-11-27] from `-H 36`: 9 rows + the title at 36 filled all 360 logical px).
   Font size **[BUILDER CHOICE]**; covers the lower half, terminal visible above. Taps work in list mode.
-- Rows, in order (full): `Screen off`, `Rotate`, `Reboot to Android`, `Reboot to rescue root`, `Power off`,
-  `Restart terminal`, `Home`, `Cancel`. `full-prog`: `Close program` replaces `Restart terminal` (list stays 8 rows).
+- Rows, in order (full): `Screen off`, `Rotate`, `Reboot to Android`, `Reboot to Debian`, `Reboot to rescue root`,
+  `Power off`, `Restart terminal`, `Home`, `Cancel`. `full-prog`: `Close program` replaces `Restart terminal` (list
+  stays 9 rows).
   `short` (Away, PIN not entered): `Screen off`, `Reboot to Android`, `Power off`, `Cancel`.
 - `Power off` opens a two-row confirm list (`Power off now`, `Cancel`).
-- No "Reboot to Debian" row (needs a boot-chooser flag, Q10).
+- `Reboot to Debian` ([ADDED 2026-11-27], Q10): runs `reboot-debian`, which restarts with the command `vegas-debian`;
+  the chooser reads it from pstore and boots Debian with no key (`LINUX.md` fix 6). Full menus only, like
+  `Reboot to rescue root`. With an older chooser the phone boots Android.
 - While `/rescue` exists, Home and the strip show `rescue pending` amber.
 - Prints the chosen row to stdout; vegas-keys executes it (2.7). Exit ≠ 0 = cancel → back to `on`.
 
@@ -650,7 +654,7 @@ select) are foot's own (`[touch] long-press-delay=400`), passed to tmux.
 
 ## 8. Open questions and the page's defaults (for builders)
 Q6 wake → glance first, volume key continues (touch muted on glance). Q7 no PIN at home, PIN only with Away. Q8 one
-user: root (sway must stay root). Q9 volume keys = PageUp/PageDown in the terminal. Q10 no "Reboot to Debian".
+user: root (sway must stay root). Q9 volume keys = PageUp/PageDown in the terminal. Q10 "Reboot to Debian" (added 2026-11-27).
 Q13 rescue root stays headless. Q14 double-tap wake not in v1. Q15 45 s / 60 s / 10 s; Away 2 / 3 min. Q18 5 s
 reboot hold (hardware reset time unmeasured). Q21 answered (primary_chg/online, current_now µA). Q22 rotation
 survives (transform 90 verified; touch follows per vegas-rotate header). Q23 keys up, 96 px gap. Q24 no auto

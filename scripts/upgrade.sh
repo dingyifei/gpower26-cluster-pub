@@ -50,7 +50,7 @@ exec > >(tee -a "$ROOT/logs/$S/upgrade.log") 2>&1
 echo "######## upgrade $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-} auto=$FARM_AUTO"
 
 WORK="$ROOT/logs/$S/fw42-extract"   # firmware is unzipped here (logs/ is gitignored); removed on success
-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+img_sha() { sha256sum "$1" | awk '{print $1}'; }
 
 # Parse Motorola's flashfile.xml into the filtered, ordered command list. Emits one line per executed step:
 #   flash <partition> <filename>   |   erase <partition>
@@ -84,7 +84,7 @@ st_preflight() {
   [[ -f "$FW_42_ZIP" ]] || die "missing -4-2 firmware zip $FW_42_ZIP"
   if ((FW_HASH)); then
     info "hashing the 5.7 GB -4-2 firmware (pass --no-fw-hash to skip)…"
-    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_42_ZIP")\$" SHA256SUMS | shasum -a 256 -c -) \
+    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_42_ZIP")\$" SHA256SUMS | sha256sum -c -) \
       || die "-4-2 firmware hash mismatch (see tools/locked/SHA256SUMS)"
   else
     info "skipping -4-2 firmware hash (--no-fw-hash)"

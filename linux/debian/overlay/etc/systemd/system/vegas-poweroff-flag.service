@@ -1,0 +1,16 @@
+# Debian's power-off flag (LINUX.md fix 8): on the way to poweroff.target, write var/lib/vegas/poweroff on the rescue
+# root, so the next power-on boots Debian again (the chooser's power-on check, read by init.linux). Runs for
+# `systemctl poweroff`, `poweroff`, the touch UI's Power off, and the thermal/charge guards' power-offs. Not for a
+# reboot, and not for `poweroff -f` or a long press of Power (no units run then): those leave no flag.
+[Unit]
+Description=vegas: remember the power-off (the next power-on boots Debian)
+DefaultDependencies=no
+Before=umount.target final.target systemd-poweroff.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/vegas/poweroff-flag set
+TimeoutStartSec=30
+
+[Install]
+WantedBy=poweroff.target

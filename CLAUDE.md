@@ -5,7 +5,7 @@ This file gives guidance to Claude Code (and other coding agents) working in thi
 ## What this repo is
 
 Tooling to turn Motorola moto g power 2026 phones (XT2617V, Tracfone, product `vegas`, MediaTek MT6835) into a phone
-cluster, driven from a Mac over adb/fastboot. Mostly bash, plus two Textual TUIs and a Debian image for the phone.
+cluster, driven over adb/fastboot. This copy is the Linux port (driven from a Linux computer; see `LINUX.md`). Mostly bash, plus two Textual TUIs and a Debian image for the phone.
 Real hardware is the only real test: most code paths flash partitions, so a wrong image can brick a phone.
 
 End states of a phone:
@@ -26,8 +26,11 @@ These hold for every change and every command you propose. `CONTRIBUTING.md` has
    phone is reported as untested.
 2. **Never weaken a safety gate.** Destructive steps need a typed token (`FLASH <serial>`, `ERASE <serial>`,
    `DOWNGRADE <serial>`, `FLASHFW <serial>`). In `--auto` mode the tokens are pre-supplied with `--confirm`; pass them
-   only on the owner's explicit go-ahead for that phone. `pick_serial` refuses to guess when more than one phone is
-   attached. The identity and build gates (`gate_fastboot`, `gate_android`) stay as strict as they are.
+   only on the owner's explicit go-ahead for that phone. **In this copy the owner turned typed tokens off by default
+   (2026-11-27):** `confirm` in `scripts/lib.sh` accepts a token carrying the serial the script was started on, and
+   `VEGAS_ASK=1` brings the prompt back; keep it that way unless the owner says otherwise. `pick_serial` refuses to
+   guess when more than one phone is attached. The identity and build gates (`gate_fastboot`, `gate_android`) stay as
+   strict as they are.
 3. **Never write the NV partitions or `/metadata`**: `nvram`, `nvdata`, `nvcfg`, `protect1`, `protect2`, `persist`,
    `proinfo`, `seccfg`, `efuse`, and never `preloader` or `gpt`. Work on per-phone copies only. The modem is started
    only in an issue that says so and with the owner's go-ahead.

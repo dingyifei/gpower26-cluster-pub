@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pack a test image the way lk's flash gate is predicted to accept it (docs/linux-on-vegas.md 2.4),
-# then run checkimg.py on it. Runs on the Mac (mkbootimg + avbtool are installed there).
+# then run checkimg.py on it. Runs on Linux: mkbootimg from apt, avbtool from AOSP external/avb (see LINUX.md).
 #
 #   mkimg.sh boot      <Image.gz>        <out.img>   # header v4, empty cmdline, gzip kernel
 #   mkimg.sh init_boot <ramdisk.cpio.lz4> <out.img>  # header v4, ramdisk only (lz4 legacy, like the vendor ramdisk)
@@ -20,7 +20,7 @@ esac
 case "$(head -c2 "$IN" | od -An -tx1 | tr -d ' ')" in 1f8b|0221) ;; *) echo "$IN is not gzip/lz4" >&2; exit 1 ;; esac
 
 mkbootimg --header_version 4 --cmdline '' "${ARGS[@]}" --output "$OUT"
-sz=$(stat -f%z "$OUT" 2>/dev/null || stat -c%s "$OUT")
+sz=$(stat -c %s "$OUT")
 [ "$sz" -lt "$MIN" ] && { truncate -s "$MIN" "$OUT"; echo "padded $sz -> $MIN"; }
 
 avbtool add_hash_footer --image "$OUT" --partition_name "$PART" --partition_size "$PSIZE" \
@@ -29,4 +29,4 @@ avbtool add_hash_footer --image "$OUT" --partition_name "$PART" --partition_size
   --prop "com.android.build.$PART.security_patch:2024-05-05"
 
 python3 "$HERE/checkimg.py" "$PART" "$OUT" --differ "$STOCK/$PART.img"
-shasum -a 256 "$OUT"
+sha256sum "$OUT"

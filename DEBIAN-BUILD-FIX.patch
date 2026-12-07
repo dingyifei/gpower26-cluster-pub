@@ -1,0 +1,27 @@
+diff -ruN c/linux/debian/build.sh d/linux/debian/build.sh
+--- a/linux/debian/build.sh	2026-11-27 08:41:35.533537165 -0800
++++ b/linux/debian/build.sh	2026-11-27 08:41:35.536532504 -0800
+@@ -43,6 +43,10 @@
+ KR=(); [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] && KR=(--keyring=/usr/share/keyrings/debian-archive-keyring.gpg)
+ mmdebstrap --variant=minbase --architectures=arm64 "${KR[@]}" --include="$PKGS" trixie "$R" http://deb.debian.org/debian
+ 
++# systemd's postinst links /etc/default/locale -> ../locale.conf. cp -a writes the overlay's file through that link
++# only if ../locale.conf already exists, and it walks the overlay in on-disk directory order: a fresh git clone lists
++# etc/default first and the copy stopped ("not writing through dangling symlink", 2026-11-27). Copy the target first.
++cp -a "$HERE/overlay/etc/locale.conf" "$R/etc/locale.conf"
+ cp -a "$HERE/overlay/." "$R/"
+ find "$R/usr/lib/vegas" "$R/usr/local" -name __pycache__ -prune -exec rm -rf {} +   # test leftovers (gitignored)
+ chown -R root:root "$R/etc" "$R/usr/lib/vegas" "$R/usr/local"
+diff -ruN c/linux/debian/overlay/etc/systemd/system/vegas-diskgrow.service d/linux/debian/overlay/etc/systemd/system/vegas-diskgrow.service
+--- a/linux/debian/overlay/etc/systemd/system/vegas-diskgrow.service	2026-11-27 08:41:35.555413773 -0800
++++ b/linux/debian/overlay/etc/systemd/system/vegas-diskgrow.service	2026-11-27 08:41:35.557727236 -0800
+@@ -1,6 +1,9 @@
+ [Unit]
+ Description=Grow the main root ext4 to the size of its vegasdisk (after datadisk-grow added pieces in Android)
+ ConditionPathExists=/dev/mapper/vegas-disk
++# main root only (root-role): on a rescue boot init.linux leaves vegas-disk mapped but unmounted, and an offline
++# resize2fs refuses ("Please run 'e2fsck -f' first", failed unit; seen 2026-11-27 after reboot-rescue)
++ConditionPathExists=/etc/vegas/root-role
+ After=local-fs.target
+ 
+ [Service]

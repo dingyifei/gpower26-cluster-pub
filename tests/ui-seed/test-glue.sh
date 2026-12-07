@@ -98,8 +98,10 @@ ok "landscape <=44" '! echo "$L" | awk "length>44" | grep -q .'
 # --- vegas-menu with a fake bemenu
 mkdir -p $T/bin; printf '#!/bin/sh\ncat >%s/rows; head -n %s %s/rows | tail -1\n' $T '${PICK:-1}' $T > $T/bin/bemenu; chmod +x $T/bin/bemenu
 ok "menu prints row" '[ "$(PATH=$T/bin:$PATH PICK=3 bash $O/usr/lib/vegas/vegas-menu full upright)" = "Reboot to Android" ]'
-ok "menu full has 8 rows" '[ $(wc -l < $T/rows) = 8 ]'
-PATH=$T/bin:$PATH PICK=6 bash $O/usr/lib/vegas/vegas-menu full-prog upright >/dev/null; ok "full-prog close program" 'sed -n 6p $T/rows | grep -qx "Close program"'
+ok "menu full has 9 rows" '[ $(wc -l < $T/rows) = 9 ]'
+ok "menu row 4 = Reboot to Debian" '[ "$(PATH=$T/bin:$PATH PICK=4 bash $O/usr/lib/vegas/vegas-menu full upright)" = "Reboot to Debian" ]'
+ok "short menu has no Reboot to Debian" 'PATH=$T/bin:$PATH PICK=1 bash $O/usr/lib/vegas/vegas-menu short upright >/dev/null; ! grep -qx "Reboot to Debian" $T/rows'
+PATH=$T/bin:$PATH PICK=7 bash $O/usr/lib/vegas/vegas-menu full-prog upright >/dev/null; ok "full-prog close program" 'sed -n 7p $T/rows | grep -qx "Close program"'
 ok "cancel exits 1" '! PATH=$T/bin:$PATH PICK=4 bash $O/usr/lib/vegas/vegas-menu short upright'
 ok "power off confirm -> Power off now" '[ "$(PATH=$T/bin:$PATH PICK=1 bash -c "printf x" ; PATH=$T/bin:$PATH PICK=1 bash $O/usr/lib/vegas/vegas-menu short upright)" = "xScreen off" ]'
 cat > $T/bin/bemenu <<'B'

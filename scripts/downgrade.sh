@@ -50,7 +50,7 @@ exec > >(tee -a "$ROOT/logs/$S/downgrade.log") 2>&1
 echo "######## downgrade $S $(date '+%F %T') lk=$LK_LABEL from=${FROM:-start} only=${ONLY:-} auto=$FARM_AUTO"
 
 WORK="$ROOT/logs/$S/fw-extract"   # firmware is unzipped here (logs/ is gitignored); removed on success
-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+img_sha() { sha256sum "$1" | awk '{print $1}'; }
 
 # ---------------- stages ----------------
 st_preflight() {
@@ -58,11 +58,11 @@ st_preflight() {
   [[ -f "$LK_IMG" ]] || die "missing $LK_IMG (see tools/locked/README.md)"
   [[ -f "$MD_UNLOCK_33" ]] || die "missing $MD_UNLOCK_33"
   [[ -f "$FW_BASE_ZIP" ]] || die "missing base firmware zip $FW_BASE_ZIP"
-  (cd "$ROOT/tools/locked" && grep -E ' (lk-rollback-3-3|lk-no-avb-3-3|md1img-unlock-3-3)\.img$' SHA256SUMS | shasum -a 256 -c -) \
+  (cd "$ROOT/tools/locked" && grep -E ' (lk-rollback-3-3|lk-no-avb-3-3|md1img-unlock-3-3)\.img$' SHA256SUMS | sha256sum -c -) \
     || die "downgrade images missing or hash mismatch (see tools/locked/README.md)"
   if ((FW_HASH)); then
     info "hashing the 5.6 GB base firmware (pass --no-fw-hash to skip)…"
-    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_BASE_ZIP")\$" SHA256SUMS | shasum -a 256 -c -) \
+    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_BASE_ZIP")\$" SHA256SUMS | sha256sum -c -) \
       || die "base firmware hash mismatch (see tools/locked/SHA256SUMS)"
   else
     info "skipping base-firmware hash (--no-fw-hash)"

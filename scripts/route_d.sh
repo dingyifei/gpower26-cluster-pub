@@ -13,7 +13,8 @@
 # A fresh phone needs NO setup before the flash: power it on holding Vol-down (fastboot) and plug it in.
 # Build gate: route D flashes the -4-2 `lk-moto2026.img`, so it accepts only build 36.48-22-3-3 base or -4-2. A phone
 # newer than -4-2 (e.g. the -4-3 of #7/#8) is refused at gate-fastboot with a hint to run scripts/downgrade.sh first.
-# Human steps (prompted): typed FLASH/ERASE confirms, the offline setup wizard + USB debugging, an optional SIM test.
+# Human steps (prompted): typed FLASH/ERASE confirms (only with VEGAS_ASK=1: off by default, scripts/lib.sh), the
+# offline setup wizard + USB debugging, an optional SIM test.
 # Progress: logs/<serial>/stages.json; output also in logs/<serial>/route_d.log. Re-run with --from to resume.
 # Phone #1 was converted from A to D on 2026-11-18 (relocked with `fastboot flashing lock`).
 set -Eeuo pipefail
@@ -51,17 +52,17 @@ echo "######## route_d $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-} mo
 
 PH="$ROOT/scripts/phone.sh"
 slot() { local s; s=$(gprop ro.boot.slot_suffix 2>/dev/null); echo "${s#_}"; }
-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+img_sha() { sha256sum "$1" | awk '{print $1}'; }
 
 # ---------------- stages ----------------
 st_preflight() {
   STAGE preflight "files + tools"
-  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | shasum -a 256 -c -) \
+  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | sha256sum -c -) \
     || die "tools/locked images missing or hash mismatch (see tools/locked/README.md)"
   ls "$ROOT"/tools/root-apks/KernelSU_v3.3.1_*.apk "$ROOT"/tools/root-apks/DFRoot_*.apk >/dev/null 2>&1 \
     || die "tools/root-apks/ not populated (KernelSU + DFRoot; see its README)"
   [[ -x "$ROOT/.venv/bin/python" ]] || die ".venv missing (uia.py needs it)"
-  command -v sqlite3 >/dev/null || die "sqlite3 missing on the Mac (home-clear)"
+  command -v sqlite3 >/dev/null || die "sqlite3 missing on this computer (sudo apt install sqlite3; home-clear)"
   in_adb || in_fastboot || die "$S not attached (boot it into fastboot: hold Vol-down while powering on)"
   STAGE_DONE
 }
@@ -142,12 +143,12 @@ st_verify_flash() {
   STAGE verify-flash "read back lk$( ((MODEM)) && echo ' + modem') from the live partitions"
   is_root || die "needs root (run stage root)"
   local s n want got full; s=$(slot)
-  n=$(stat -f %z "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
+  n=$(stat -c %s "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
   [[ "$got" == "$want" ]] || die "lk_$s first $n B = $got (want $want)"
   full=$(rsh "sha256sum /dev/block/by-name/lk_$s" | awk '{print $1}')
   pass "lk_$s = lk-moto2026.img; full partition ${full:0:12}… $([[ $full == "$LK_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"
   if ((MODEM)); then
-    n=$(stat -f %z "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
+    n=$(stat -c %s "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
     [[ "$got" == "$want" ]] || die "md1img_$s first $n B = $got (want $want)"
     full=$(rsh "sha256sum /dev/block/by-name/md1img_$s" | awk '{print $1}')
     pass "md1img_$s = md1img-unlock.img; full ${full:0:12}… $([[ $full == "$MD_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"

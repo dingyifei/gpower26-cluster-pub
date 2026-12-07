@@ -1,0 +1,13 @@
+#!/bin/sh
+# Reboot back into Debian with no Vol-up: restarts with the command "vegas-debian". The kernel prints it right before the
+# reset, RAM pstore keeps it over the warm reset, and the chooser (chooser.c, pstore_asks_linux) reads it on the next
+# boot and takes the Linux branch. One boot only: a plain reboot, a crash or a power-off boots Android. With a chooser
+# older than 2026-11-27 the command is ignored and Android boots (Vol-up taps still work).
+#   reboot-debian       on the main root: the main root again; on the rescue root: the main root (unless /rescue is set)
+#   reboot-debian -n    only print what would happen
+# Android (rooted or from adb on a computer) does the same with: reboot vegas-debian / adb reboot vegas-debian
+set -eu
+[ "${1:-}" = -n ] && { echo "reboot-debian: would run: systemctl reboot --reboot-argument=vegas-debian"; exit 0; }
+sync
+echo "reboot-debian: rebooting into Debian (no key needed)"
+exec systemctl reboot --reboot-argument=vegas-debian

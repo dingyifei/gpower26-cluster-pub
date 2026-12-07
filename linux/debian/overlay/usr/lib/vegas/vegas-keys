@@ -588,6 +588,10 @@ class Keys:
             if DRYRUN: log("DRYRUN: reboot-rescue")
             else: subprocess.Popen(["/usr/local/sbin/reboot-rescue"], start_new_session=True)
             return
+        if row == "Reboot to Debian":                # full menus only (after the locked() return above)
+            if DRYRUN: log("DRYRUN: reboot-debian")
+            else: subprocess.Popen(["/usr/local/sbin/reboot-debian"], start_new_session=True)
+            return
         if row == "Rotate":
             cur = readf(UI + "/rotation", "normal")
             to = readf(UI + "/rotation-last", "90") if cur == "normal" else "normal"

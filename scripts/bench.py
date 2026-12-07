@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bench TUI: drive route D (scripts/route_d.sh) for the phones on this Mac's USB ports.
+"""Bench TUI: drive route D (scripts/route_d.sh) for the phones on this computer's USB ports.
 
     .venv/bin/python scripts/bench.py
 
@@ -214,7 +214,7 @@ class Bench(App):
         running = sum(1 for j in self.jobs.values() if j.proc and j.proc.returncode is None)
         self.w_status.update(
             f" modem flash: {'ON (md1img-unlock)' if self.modem else 'OFF (--no-modem)'}   jobs running: {running}"
-            f"   bench = this Mac (3 USB ports)")
+            f"   bench = this computer (3 USB ports)")
 
     # ---------- device list ----------
     @work(thread=True, exclusive=True, group="scan")

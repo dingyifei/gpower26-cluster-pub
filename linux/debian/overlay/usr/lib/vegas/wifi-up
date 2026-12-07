@@ -24,6 +24,17 @@ modem_check() {   # buffer first: `cmd | grep -q` fails open under pipefail (SIG
 /usr/lib/vegas/nvguard || die "nvguard"
 [ -s /mnt/vendor/nvdata/APCFG/APRDEB/WIFI ] || die "no WIFI NVRAM copy in /mnt/vendor/nvdata/APCFG/APRDEB"
 echo -n /vendor/firmware > /sys/module/firmware_class/parameters/path
+# Driver log level (LINUX.md fix 7): at power-on the driver reads wifi.cfg from /vendor/firmware, and its
+# wlanCfgSetDebugLevel takes DbgLevel0..9 = "<module> <mask>" from it. With none it logs at info, about 11 [wlan]
+# lines a second. Debian's copy = the vendor file + the DbgLevel lines of /etc/vegas/wlan-dbglevel, bind-mounted
+# over the vendor file in Debian only (vendor stays read-only, Android is untouched). No file: driver default.
+WCFG=/vendor/firmware/wifi.cfg DBGL=/etc/vegas/wlan-dbglevel
+if [ -s "$DBGL" ] && [ -f "$WCFG" ] && ! mountpoint -q "$WCFG"; then
+  if mkdir -p /run/vegas-wifi && { cat "$WCFG"; echo; grep -E '^DbgLevel[0-9] ' "$DBGL"; } > /run/vegas-wifi/wifi.cfg &&
+     mount --bind /run/vegas-wifi/wifi.cfg "$WCFG"; then
+    say "wifi.cfg: vendor file + $(grep -c '^DbgLevel' /run/vegas-wifi/wifi.cfg) DbgLevel line(s) from $DBGL"
+  else say "could not bind Debian's wifi.cfg: the driver keeps its default log level"; fi
+fi
 for m in connadp connfem btif_drv wmt_drv; do say "modprobe $m"; modprobe "$m"; modem_check; done
 say "wmt_loader"; timeout 90 /vendor/bin/wmt_loader || say "wmt_loader exited $?"
 modem_check
