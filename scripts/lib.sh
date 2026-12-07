@@ -101,12 +101,22 @@ info() { printf '  %s\n' "$*"; }
 # FARM_CONFIRM (newline-separated, from --confirm "<token>", given only on the human's explicit go-ahead);
 # manual steps return immediately and the caller polls for the condition instead.
 FARM_AUTO="${FARM_AUTO:-0}"; FARM_CONFIRM="${FARM_CONFIRM:-}"
-# confirm <token> <text>: the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
+# Typed tokens are OFF by default in this copy (the owner's choice, 2026-11-27): a token for the phone being run
+# ("<KIND> $S": FLASH, UNLOCK, ERASE, DOWNGRADE, FLASHFW, UPGRADE with the serial the script was started on) is
+# accepted by itself and logged as "::confirmed ... (auto)". VEGAS_ASK=1 brings the typed prompt back. Unchanged:
+# a token without this phone's serial is still typed, and --auto mode (FARM_AUTO=1) still needs --confirm.
+VEGAS_ASK="${VEGAS_ASK:-0}"
+# confirm <token> <text>: with VEGAS_ASK=1, the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
 confirm() {
   local token="$1"; shift
   if [[ "$FARM_AUTO" == 1 ]]; then
     grep -qxF "$token" <<<"$FARM_CONFIRM" || die "auto mode: '$token' was not pre-confirmed (pass --confirm \"$token\")"
     printf '::confirmed %s|%s (pre-supplied)\n' "$token" "$*"; return 0
+  fi
+  if [[ "$VEGAS_ASK" != 1 && -n "${S:-}" && "$token" == *" $S" ]]; then
+    printf '::confirmed %s|%s (auto)\n' "$token" "$*"
+    printf '>>> %s\n>>> %s: confirmed by default (VEGAS_ASK=1 asks to type it)\n' "$*" "$token"
+    return 0
   fi
   printf '::confirm %s|%s\n' "$token" "$*"
   printf '>>> %s\n>>> type exactly: %s\n' "$*" "$token"

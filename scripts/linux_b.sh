@@ -3,8 +3,9 @@
 # Linux initramfs gives a USB shell on it". Plan: linux/README.md; research: docs/linux-on-vegas.md (sec. 3.4, 6, 7.2).
 #
 #   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list] [--confirm "FLASH <serial>"]...
-#   --confirm TOKEN answers that typed token's prompts by itself (the owner's go-ahead for this phone). Only
-#   "FLASH <serial>" or "UNLOCK <serial>" for the phone being run; without it every token is typed as before.
+#   Typed tokens are off by default (scripts/lib.sh): this phone's FLASH/UNLOCK tokens are accepted by themselves.
+#   VEGAS_ASK=1 asks for them again; then --confirm TOKEN answers that token's prompts ("FLASH <serial>" or
+#   "UNLOCK <serial>" for the phone being run only).
 #
 # The unit leaves end state D for good (unlocking is one-way under the report's rules); list it in farm-exclude.txt.
 # Writes, each behind a typed token:  UNLOCK <serial>  (lk + oem unlock, wipes data)   FLASH <serial>  (boot_a/init_boot_a)
@@ -113,6 +114,7 @@ L="$ROOT/logs/$S/linux_b"; mkdir -p "$L"
 exec > >(tee -a "$ROOT/logs/$S/linux_b.log") 2>&1
 echo "######## linux_b $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-}"
 [[ -n "$PRE_CONFIRM" ]] && echo "  pre-confirmed with --confirm: $(grep . <<<"$PRE_CONFIRM" | paste -sd',' -)"
+[[ "$VEGAS_ASK" == 1 ]] && echo "  typed tokens: on (VEGAS_ASK=1)" || echo "  typed tokens: off, FLASH/UNLOCK $S confirmed by default (VEGAS_ASK=1 asks)"
 
 W="$ROOT/linux/work"
 DUMP=$(ls -d "$ROOT"/vegas-freedom/backups/stock_*_"$S" 2>/dev/null | tail -1)

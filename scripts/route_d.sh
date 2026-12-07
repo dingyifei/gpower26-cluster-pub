@@ -13,7 +13,8 @@
 # A fresh phone needs NO setup before the flash: power it on holding Vol-down (fastboot) and plug it in.
 # Build gate: route D flashes the -4-2 `lk-moto2026.img`, so it accepts only build 36.48-22-3-3 base or -4-2. A phone
 # newer than -4-2 (e.g. the -4-3 of #7/#8) is refused at gate-fastboot with a hint to run scripts/downgrade.sh first.
-# Human steps (prompted): typed FLASH/ERASE confirms, the offline setup wizard + USB debugging, an optional SIM test.
+# Human steps (prompted): typed FLASH/ERASE confirms (only with VEGAS_ASK=1: off by default, scripts/lib.sh), the
+# offline setup wizard + USB debugging, an optional SIM test.
 # Progress: logs/<serial>/stages.json; output also in logs/<serial>/route_d.log. Re-run with --from to resume.
 # Phone #1 was converted from A to D on 2026-11-18 (relocked with `fastboot flashing lock`).
 set -Eeuo pipefail
