@@ -34,6 +34,18 @@ adb shell dumpsys package com.motorola.ccc.ota | grep enabled=   # expect enable
 
 Don't delete the APK from the system partition (more risk than benefit).
 
+**Measured 2026-11-27 on `-4-2`, one phone in end state E with temporary KernelSU root (`root-on`):** stage 2 does
+**not** work on this firmware.
+- With root, `pm disable-user` and `pm disable` both fail with `Failure: package is non-disable`.
+- `pm hide` reports `new hidden state: false`. `pm suspend` reports `new suspended state: false`.
+- `pm uninstall -k --user 0` fails with `package is non-disable`.
+- The package stays `enabled=0`. The check is in system_server, so root does not bypass it.
+- What persists after `root-off`: `ota_disable_automatic_update=1` and `RUN_ANY_IN_BACKGROUND ignore`.
+- `ota-off-root`'s iptables DROP holds only until the next boot. It is replayed only by a KernelSU module, so only
+  while the phone stays rooted.
+- Lasting options left: no internet for Android, a LAN DNS block (open items below), or staying rooted with a boot
+  script that replays the DROP.
+
 Verify either stage with `scripts/phone.sh ota-status`; Settings → System update should stop offering a version
 for a week. Google Play system updates are unaffected. sidemdm can't push an update-blocking policy: it
 deliberately never becomes device owner.
