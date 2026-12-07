@@ -1,0 +1,232 @@
+NEXTBOOT.patch (2026-11-27): one-shot "reboot vegas-debian" (chooser reads the previous boot's restart command from
+RAM pstore), new reboot-debian, reboot-rescue needs no key, a "Reboot to Debian" row in the touch UI power menu.
+Apply after DEBIAN-BUILD-FIX.patch with patch -p1, then:
+  chmod 755 linux/debian/overlay/usr/local/sbin/reboot-debian    # patch does not set file modes; the overlay is copied as is
+
+diff -ruN e/docs/ui/deviations.md f/docs/ui/deviations.md
+--- a/docs/ui/deviations.md	2026-11-26 22:24:22.000000000 -0800
++++ b/docs/ui/deviations.md	2026-11-27 12:19:22.829559096 -0800
+@@ -219,7 +219,8 @@
+    vegas-keys waits up to 3 s for the finger to lift before rotating. Whether bemenu selects on touch-down or
+    touch-up is unverified.
+ 9. **Reboot to Android.** Build: sync, then `systemctl reboot`. vegas-keys syncs with a 2 s cap. Same as the page.
+-10. **"Reboot to Debian"** is absent, as the page says (Q10).
++10. **"Reboot to Debian"** was absent, as the page said (Q10). Added 2026-11-27 (row 4 of the full menus) once the
++    chooser could boot Debian with no key (`reboot-debian`, `LINUX.md` fix 6).
+ 
+ ## 7. Glance screen and PIN pad (`vegas-glance`, `vegasui/pad.py`, `vegasui/pin.py`)
+ 
+@@ -429,7 +430,7 @@
+   - A softphone slot in Programs.
+ - **Automatic rotation** (Q24, default off; expected).
+ - **labwc stand-in configuration** (D2 names it; nothing is set up for it).
+-- **"Reboot to Debian"** (Q10, boot work; absent on purpose).
++- **"Reboot to Debian"** (Q10): added 2026-11-27, see item 10 of section 6.
+ - **Rendering tests:** foot render-timer, tap-to-glyph delay, wake time, 30 Hz current. None is part of the build.
+ 
+ ## 17. Built but not on the page
+diff -ruN e/docs/ui/ui-spec.md f/docs/ui/ui-spec.md
+--- a/docs/ui/ui-spec.md	2026-11-26 22:24:22.000000000 -0800
++++ b/docs/ui/ui-spec.md	2026-11-27 12:19:22.829184329 -0800
+@@ -486,13 +486,17 @@
+ ### 5.3 Power menu - `/usr/lib/vegas/vegas-menu <full|full-prog|short> <upright|landscape>` (bemenu 0.6.15)
+ - `BEMENU_BACKEND=wayland bemenu -l 8 -b -W 1.0 -H 50 -p 'Power · volume keys move, Power selects'
+   --fn 'JetBrains Mono 15'` plus colours (`--tb/--nb #0F151C`, `--tf #F0B429`, `--hb #F0B429 --hf #1C1400`, `--nf #D5DBE3`).
+-  Rows 150 px (= `-H 50` at scale 3; planned, unmeasured). Landscape: `-H 36` (108 px) so all rows fit.
++  Rows 150 px (= `-H 50` at scale 3; planned, unmeasured). Landscape: `-H 34` (102 px) so all rows fit
++  ([CHANGED 2026-11-27] from `-H 36`: 9 rows + the title at 36 filled all 360 logical px).
+   Font size **[BUILDER CHOICE]**; covers the lower half, terminal visible above. Taps work in list mode.
+-- Rows, in order (full): `Screen off`, `Rotate`, `Reboot to Android`, `Reboot to rescue root`, `Power off`,
+-  `Restart terminal`, `Home`, `Cancel`. `full-prog`: `Close program` replaces `Restart terminal` (list stays 8 rows).
++- Rows, in order (full): `Screen off`, `Rotate`, `Reboot to Android`, `Reboot to Debian`, `Reboot to rescue root`,
++  `Power off`, `Restart terminal`, `Home`, `Cancel`. `full-prog`: `Close program` replaces `Restart terminal` (list
++  stays 9 rows).
+   `short` (Away, PIN not entered): `Screen off`, `Reboot to Android`, `Power off`, `Cancel`.
+ - `Power off` opens a two-row confirm list (`Power off now`, `Cancel`).
+-- No "Reboot to Debian" row (needs a boot-chooser flag, Q10).
++- `Reboot to Debian` ([ADDED 2026-11-27], Q10): runs `reboot-debian`, which restarts with the command `vegas-debian`;
++  the chooser reads it from pstore and boots Debian with no key (`LINUX.md` fix 6). Full menus only, like
++  `Reboot to rescue root`. With an older chooser the phone boots Android.
+ - While `/rescue` exists, Home and the strip show `rescue pending` amber.
+ - Prints the chosen row to stdout; vegas-keys executes it (2.7). Exit ≠ 0 = cancel → back to `on`.
+ 
+@@ -650,7 +654,7 @@
+ 
+ ## 8. Open questions and the page's defaults (for builders)
+ Q6 wake → glance first, volume key continues (touch muted on glance). Q7 no PIN at home, PIN only with Away. Q8 one
+-user: root (sway must stay root). Q9 volume keys = PageUp/PageDown in the terminal. Q10 no "Reboot to Debian".
++user: root (sway must stay root). Q9 volume keys = PageUp/PageDown in the terminal. Q10 "Reboot to Debian" (added 2026-11-27).
+ Q13 rescue root stays headless. Q14 double-tap wake not in v1. Q15 45 s / 60 s / 10 s; Away 2 / 3 min. Q18 5 s
+ reboot hold (hardware reset time unmeasured). Q21 answered (primary_chg/online, current_now µA). Q22 rotation
+ survives (transform 90 verified; touch follows per vegas-rotate header). Q23 keys up, 96 px gap. Q24 no auto
+diff -ruN e/linux/debian/overlay/usr/lib/vegas/vegas-keys f/linux/debian/overlay/usr/lib/vegas/vegas-keys
+--- a/linux/debian/overlay/usr/lib/vegas/vegas-keys	2026-11-26 22:24:22.000000000 -0800
++++ b/linux/debian/overlay/usr/lib/vegas/vegas-keys	2026-11-27 12:13:29.455851884 -0800
+@@ -588,6 +588,10 @@
+             if DRYRUN: log("DRYRUN: reboot-rescue")
+             else: subprocess.Popen(["/usr/local/sbin/reboot-rescue"], start_new_session=True)
+             return
++        if row == "Reboot to Debian":                # full menus only (after the locked() return above)
++            if DRYRUN: log("DRYRUN: reboot-debian")
++            else: subprocess.Popen(["/usr/local/sbin/reboot-debian"], start_new_session=True)
++            return
+         if row == "Rotate":
+             cur = readf(UI + "/rotation", "normal")
+             to = readf(UI + "/rotation-last", "90") if cur == "normal" else "normal"
+diff -ruN e/linux/debian/overlay/usr/lib/vegas/vegas-menu f/linux/debian/overlay/usr/lib/vegas/vegas-menu
+--- a/linux/debian/overlay/usr/lib/vegas/vegas-menu	2026-11-26 22:24:22.000000000 -0800
++++ b/linux/debian/overlay/usr/lib/vegas/vegas-menu	2026-11-27 12:13:51.691731158 -0800
+@@ -1,5 +1,6 @@
+ #!/bin/bash
+-# Power menu (spec 5.3, D10 never stop sway, Q4, Q10 no "Reboot to Debian"): a bemenu list in the lower half, moved by
++# Power menu (spec 5.3, D10 never stop sway, Q4; Q10 "Reboot to Debian" added 2026-11-27: reboot-debian, the chooser's
++# one-shot restart command): a bemenu list in the lower half, moved by
+ # the volume keys (vegas-keys sends Up/Down/Enter/Esc through its uinput keyboard) or by taps.
+ #   vegas-menu [full|full-prog|short] [upright|landscape|auto]   -> prints the chosen row, exit 1 = cancel
+ #   vegas-menu --run [variant] [orientation]                     -> same, then carries the row out itself
+@@ -29,6 +30,7 @@
+     "Rotate")                if [ "$(rotation)" = normal ]; then to=$(cat $UI/rotation-last 2>/dev/null || echo 90); else to=normal; fi
+                              /usr/local/sbin/vegas-rotate "$to" ;;
+     "Reboot to Android")     sync; systemctl reboot ;;
++    "Reboot to Debian")      /usr/local/sbin/reboot-debian ;;
+     "Reboot to rescue root") /usr/local/sbin/reboot-rescue ;;
+     "Power off now")         sync; systemctl poweroff ;;     # [UNVERIFIED with sway alive, Q4]
+     "Restart terminal")      pid=$(cat $UI/term.pid 2>/dev/null)
+@@ -61,11 +63,12 @@
+ run=0; [ "${1:-}" = --run ] && { run=1; shift; }
+ variant=${1:-full} orient=${2:-auto}
+ [ "$orient" = auto ] && case $(rotation) in 90|270) orient=landscape ;; *) orient=upright ;; esac
+-h=50; [ "$orient" = landscape ] && h=36          # rows 150 px upright, 108 px landscape (planned, unmeasured)
++h=50; [ "$orient" = landscape ] && h=34          # rows 150 px upright, 102 px landscape (planned, unmeasured)
++# landscape: 9 rows + the title = 10 lines x 34 = 340 of the 360 logical px (36 filled all 360 exactly)
+ case $variant in
+-  full)      rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to rescue root" "Power off" "Restart terminal" "Home" "Cancel") ;;
+-  full-prog) rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to rescue root" "Power off" "Close program" "Home" "Cancel") ;;
+-  short)     rows=("Screen off" "Reboot to Android" "Power off" "Cancel") ;;   # Away, PIN not entered
++  full)      rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to Debian" "Reboot to rescue root" "Power off" "Restart terminal" "Home" "Cancel") ;;
++  full-prog) rows=("Screen off" "Rotate" "Reboot to Android" "Reboot to Debian" "Reboot to rescue root" "Power off" "Close program" "Home" "Cancel") ;;
++  short)     rows=("Screen off" "Reboot to Android" "Power off" "Cancel") ;;   # Away, PIN not entered (like Reboot to rescue root, Reboot to Debian is a full-menu row)
+   *) echo "usage: vegas-menu [--run] [full|full-prog|short] [upright|landscape|auto] | --do <row>" >&2; exit 2 ;;
+ esac
+ command -v bemenu >/dev/null || { echo "vegas-menu: bemenu is not installed" >&2; exit 1; }
+diff -ruN e/linux/debian/overlay/usr/local/sbin/reboot-debian f/linux/debian/overlay/usr/local/sbin/reboot-debian
+--- a/linux/debian/overlay/usr/local/sbin/reboot-debian	1969-12-31 16:00:00.000000000 -0800
++++ b/linux/debian/overlay/usr/local/sbin/reboot-debian	2026-11-27 11:31:01.035384052 -0800
+@@ -0,0 +1,13 @@
++#!/bin/sh
++# Reboot back into Debian with no Vol-up: restarts with the command "vegas-debian". The kernel prints it right before the
++# reset, RAM pstore keeps it over the warm reset, and the chooser (chooser.c, pstore_asks_linux) reads it on the next
++# boot and takes the Linux branch. One boot only: a plain reboot, a crash or a power-off boots Android. With a chooser
++# older than 2026-11-27 the command is ignored and Android boots (Vol-up taps still work).
++#   reboot-debian       on the main root: the main root again; on the rescue root: the main root (unless /rescue is set)
++#   reboot-debian -n    only print what would happen
++# Android (rooted or from adb on a computer) does the same with: reboot vegas-debian / adb reboot vegas-debian
++set -eu
++[ "${1:-}" = -n ] && { echo "reboot-debian: would run: systemctl reboot --reboot-argument=vegas-debian"; exit 0; }
++sync
++echo "reboot-debian: rebooting into Debian (no key needed)"
++exec systemctl reboot --reboot-argument=vegas-debian
+diff -ruN e/linux/debian/overlay/usr/local/sbin/reboot-rescue f/linux/debian/overlay/usr/local/sbin/reboot-rescue
+--- a/linux/debian/overlay/usr/local/sbin/reboot-rescue	2026-11-26 22:24:22.000000000 -0800
++++ b/linux/debian/overlay/usr/local/sbin/reboot-rescue	2026-11-27 11:31:04.359389051 -0800
+@@ -1,10 +1,11 @@
+ #!/bin/sh
+-# Reboot into the rescue root once (no key timing): leaves a one-shot /rescue in the main root, which init.linux
+-# deletes and then boots the rescue root (super partition "linux"). Vol-up taps at the orange screen are still
+-# needed to reach Linux at all; without them the phone boots Android and the flag waits for the next Linux boot.
++# Reboot into the rescue root once: leaves a one-shot /rescue in the main root, which init.linux deletes and then boots
++# the rescue root (super partition "linux"). It restarts with the command "vegas-debian", so a chooser from 2026-11-27
++# on takes the Linux branch with no key (see reboot-debian). With an older chooser, Vol-up taps at the orange screen
++# are still needed; without them the phone boots Android and the flag waits for the next Linux boot.
+ set -eu
+ [ "$(cat /etc/vegas/root-role 2>/dev/null)" = main ] || { echo "reboot-rescue: not on the main root (already rescue?)" >&2; exit 1; }
+ [ "${1:-}" = -n ] && { touch /rescue; sync; echo "reboot-rescue: /rescue set; the next Linux boot uses the rescue root"; exit 0; }
+ touch /rescue; sync
+-echo "reboot-rescue: /rescue set; rebooting (tap Vol-up after the orange screen to enter Linux)"
+-exec systemctl reboot
++echo "reboot-rescue: /rescue set; rebooting into the rescue root"
++exec systemctl reboot --reboot-argument=vegas-debian
+diff -ruN e/linux/initramfs/chooser.c f/linux/initramfs/chooser.c
+--- a/linux/initramfs/chooser.c	2026-11-26 22:24:22.000000000 -0800
++++ b/linux/initramfs/chooser.c	2026-11-27 11:30:21.368071409 -0800
+@@ -7,6 +7,10 @@
+ // boots the rescue root (super partition "linux") and does not map the main root. Repeated taps (the normal way to
+ // hit the window) always release within that time, so they boot the main root; the wait ends at the first release.
+ // Only mtk-kpd is read: on #5 it carries Vol-up alone (Vol-down/Power are on mtk-pmic-keys, not loaded this early).
++// No key: Linux all the same when the previous boot restarted with the command "vegas-debian" (`reboot vegas-debian`,
++// `adb reboot vegas-debian`, Debian's reboot-debian). The kernel prints that command right before the reset and RAM
++// pstore (console-ramoops, from lk's ramoops.* arguments) keeps it across a warm reset only, so it is good for one
++// boot: a plain reboot, a crash or a power-off boots Android again (pstore_asks_linux).
+ // Android path: /proc /sys /dev unmounted (mtk-kpd stays loaded, see cleanup()), rename /init.next (the base
+ // ramdisk's own init: ksuinit, or stock init for state E) over /init and exec it, as if there were no chooser. Logs "<3>chooser: ..." to kmsg -> pstore.
+ // Build: aarch64-linux-gnu-gcc -static -Os -o chooser chooser.c   (-DDRY: always Android, still logs the key state)
+@@ -119,6 +123,35 @@
+   return held;
+ }
+ 
++// The previous boot's kernel console, as RAM pstore keeps it over a warm reset (verified 2026-11-27 on one phone: after
++// a restart from Android's power menu, console-ramoops-0 held "reboot: Restarting system with command 'userrequested'").
++// The line below must never be logged as such by anything that boots through here: this boot's console is the next
++// boot's console-ramoops, so logging it would keep Debian booting (the log lines below say "found" instead).
++#define PSTORE_DIR "/sys/fs/pstore"
++#define NEXT_LINUX_LINE "reboot: Restarting system with command 'vegas-debian'"
++#define PSTORE_TAIL (128 * 1024)   // console_size is 256 KiB here; the restart line is a few lines from the end
++static char pstore_buf[PSTORE_TAIL];
++static int pstore_asks_linux(void) {  // 1 = the previous boot restarted with "vegas-debian"; every error -> 0
++  if (mount("pstore", PSTORE_DIR, "pstore", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) {
++    logf_("pstore: mount: %s", strerror(errno)); return 0;
++  }
++  int found = 0, seen = 0; DIR *d = opendir(PSTORE_DIR); struct dirent *e;
++  while (d && !found && (e = readdir(d))) {
++    if (strncmp(e->d_name, "console-ramoops", 15)) continue;
++    char p[160]; snprintf(p, sizeof p, PSTORE_DIR "/%s", e->d_name);
++    int fd = open(p, O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
++    struct stat st; off_t off = 0; size_t got = 0; ssize_t r;
++    if (!fstat(fd, &st) && st.st_size > PSTORE_TAIL) off = st.st_size - PSTORE_TAIL;
++    while (got < sizeof pstore_buf && (r = pread(fd, pstore_buf + got, sizeof pstore_buf - got, off + got)) > 0) got += r;
++    close(fd); seen++;
++    if (memmem(pstore_buf, got, NEXT_LINUX_LINE, sizeof NEXT_LINUX_LINE - 1)) found = 1;
++  }
++  if (d) closedir(d);
++  if (umount(PSTORE_DIR)) umount2(PSTORE_DIR, MNT_DETACH);   // reading erases nothing; Android/Debian mount it again
++  logf_("pstore: %d console record(s), vegas-debian restart %s", seen, found ? "found" : "not found");
++  return found;
++}
++
+ static void cleanup(void) {
+   // mtk-kpd stays loaded: unloading it while a key interrupt is pending panics the kernel (CFI failure in the IRQ
+   // handler, seen 2026-11-22 on a Vol-up release). Android's first stage gets EEXIST for it, which libmodprobe accepts.
+@@ -148,6 +181,8 @@
+     int normal = bootconfig_is("androidboot.force_normal_boot", "1") && bootconfig_is("androidboot.mode", "normal");
+     logf_("start; normal boot: %s", normal ? "yes" : "no -> Android");
+     if (normal) golinux = key_held();
++    int via_pstore = 0;
++    if (normal && !golinux) golinux = via_pstore = pstore_asks_linux();
+ #ifdef DRY
+     if (golinux) logf_("DRY build: Linux would be chosen; booting Android");
+     golinux = 0;
+@@ -155,7 +190,7 @@
+     if (golinux && access("/linux/init.linux", X_OK)) { logf_("no /linux/init.linux -> Android"); golinux = 0; }
+     if (!golinux) { logf_("-> Android"); cleanup(); }
+     else {
+-      logf_("-> Linux%s", rescue_key ? " (Vol-up held: rescue root)" : "");
++      logf_("-> Linux%s", rescue_key ? " (Vol-up held: rescue root)" : via_pstore ? " (no key; asked by the previous boot)" : "");
+       if (rescue_key) { int f = open("/force_rescue", O_WRONLY | O_CREAT | O_CLOEXEC, 0600); if (f >= 0) close(f); }
+       // Linux keeps /proc /sys and the keypad module; init.linux mounts the rest itself.
+       umount2("/dev", MNT_DETACH);
+diff -ruN e/tests/ui-seed/test-glue.sh f/tests/ui-seed/test-glue.sh
+--- a/tests/ui-seed/test-glue.sh	2026-11-26 22:24:22.000000000 -0800
++++ b/tests/ui-seed/test-glue.sh	2026-11-27 12:14:29.316277380 -0800
+@@ -98,8 +98,10 @@
+ # --- vegas-menu with a fake bemenu
+ mkdir -p $T/bin; printf '#!/bin/sh\ncat >%s/rows; head -n %s %s/rows | tail -1\n' $T '${PICK:-1}' $T > $T/bin/bemenu; chmod +x $T/bin/bemenu
+ ok "menu prints row" '[ "$(PATH=$T/bin:$PATH PICK=3 bash $O/usr/lib/vegas/vegas-menu full upright)" = "Reboot to Android" ]'
+-ok "menu full has 8 rows" '[ $(wc -l < $T/rows) = 8 ]'
+-PATH=$T/bin:$PATH PICK=6 bash $O/usr/lib/vegas/vegas-menu full-prog upright >/dev/null; ok "full-prog close program" 'sed -n 6p $T/rows | grep -qx "Close program"'
++ok "menu full has 9 rows" '[ $(wc -l < $T/rows) = 9 ]'
++ok "menu row 4 = Reboot to Debian" '[ "$(PATH=$T/bin:$PATH PICK=4 bash $O/usr/lib/vegas/vegas-menu full upright)" = "Reboot to Debian" ]'
++ok "short menu has no Reboot to Debian" 'PATH=$T/bin:$PATH PICK=1 bash $O/usr/lib/vegas/vegas-menu short upright >/dev/null; ! grep -qx "Reboot to Debian" $T/rows'
++PATH=$T/bin:$PATH PICK=7 bash $O/usr/lib/vegas/vegas-menu full-prog upright >/dev/null; ok "full-prog close program" 'sed -n 7p $T/rows | grep -qx "Close program"'
+ ok "cancel exits 1" '! PATH=$T/bin:$PATH PICK=4 bash $O/usr/lib/vegas/vegas-menu short upright'
+ ok "power off confirm -> Power off now" '[ "$(PATH=$T/bin:$PATH PICK=1 bash -c "printf x" ; PATH=$T/bin:$PATH PICK=1 bash $O/usr/lib/vegas/vegas-menu short upright)" = "xScreen off" ]'
+ cat > $T/bin/bemenu <<'B'

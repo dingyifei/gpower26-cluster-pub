@@ -1,0 +1,1090 @@
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/CLAUDE.md gpower26-cluster-linux/CLAUDE.md
+--- gpower26-cluster-pub/CLAUDE.md	2026-11-24 08:11:52.849138001 -0800
++++ gpower26-cluster-linux/CLAUDE.md	2026-11-26 18:01:22.587659345 -0800
+@@ -5,7 +5,7 @@
+ ## What this repo is
+ 
+ Tooling to turn Motorola moto g power 2026 phones (XT2617V, Tracfone, product `vegas`, MediaTek MT6835) into a phone
+-cluster, driven from a Mac over adb/fastboot. Mostly bash, plus two Textual TUIs and a Debian image for the phone.
++cluster, driven over adb/fastboot. This copy is the Linux port (driven from a Linux computer; see `LINUX.md`). Mostly bash, plus two Textual TUIs and a Debian image for the phone.
+ Real hardware is the only real test: most code paths flash partitions, so a wrong image can brick a phone.
+ 
+ End states of a phone:
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/debian/build.sh gpower26-cluster-linux/linux/debian/build.sh
+--- gpower26-cluster-pub/linux/debian/build.sh	2026-11-24 08:11:52.855340548 -0800
++++ gpower26-cluster-linux/linux/debian/build.sh	2026-11-26 18:01:22.587813085 -0800
+@@ -1,6 +1,8 @@
+ #!/usr/bin/env bash
+-# Build the Debian trixie arm64 root for the "linux" LP partition, in the native arm64 OrbStack VM:
+-#   orb -m vegas-deb sudo VEGAS_SERIAL=<serial> linux/debian/build.sh [PUBKEY]
++# Build the Debian trixie arm64 root for the "linux" LP partition. Linux port: runs as root on this computer,
++#   sudo VEGAS_SERIAL=<serial> linux/debian/build.sh "$(cat ~/.ssh/id_ed25519.pub)"
++# natively on arm64, or on x86_64 with mmdebstrap running the arm64 packages under qemu-user (apt install
++# qemu-user-binfmt arch-test; slower). The Mac setup ran it in the arm64 OrbStack VM "vegas-deb".
+ # Output: linux/work/debian/debian.img (ext4, label vegas-root, exactly LP_BYTES) and debian.simg (sparse, for
+ # `fastboot flash linux`). Vendor modules go to /lib/modules/<release>/vendor with depmod; nothing loads them
+ # automatically (see overlay/etc/vegas/modules.list).
+@@ -10,17 +12,21 @@
+ # state (nvcfg/fg) and the Wi-Fi NVRAM, as COPIES on Debian's root (the NV partitions are never mounted).
+ set -Eeuo pipefail
+ HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
++[ "$(id -u)" = 0 ] || { echo "run as root: sudo VEGAS_SERIAL=<serial> $0 [PUBKEY]" >&2; exit 1; }
++FOREIGN=0; [ "$(uname -m)" = aarch64 ] || FOREIGN=1   # arm64 packages run under qemu-user (binfmt_misc)
++(( FOREIGN == 0 )) || [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
++  || { echo "this is $(uname -m): arm64 needs the qemu-aarch64 binfmt handler (sudo apt install qemu-user-binfmt arch-test)" >&2; exit 1; }
+ PUBKEY=${1:-}; SERIAL=${VEGAS_SERIAL:?set VEGAS_SERIAL to the phone serial (its captures are in logs/<serial>/)}
+ RT=$REPO/linux/work/android-rt; CAP=$REPO/logs/$SERIAL/linux_b/p2/capture2
+ [ -x "$RT/apex/com.android.runtime/bin/linker64" ] && [ -s "$RT/ld.config.android.txt" ] \
+   || { echo "no Android runtime in $RT (run: scripts/linux_b.sh $SERIAL --only android-capture)" >&2; exit 1; }
+ [ -s "$CAP/nvcfg_fg/car_tune_value" ] && [ -s "$CAP/nvram/WIFI" ] || { echo "no gauge/NVRAM copies in $CAP" >&2; exit 1; }
+ SHIM=$REPO/linux/work/propshim/libpropshim.so
+-[ -s "$SHIM" ] || { echo "no $SHIM (orb -m vegas-kbuild linux/tools/propshim/build.sh $SERIAL)" >&2; exit 1; }
++[ -s "$SHIM" ] || { echo "no $SHIM (linux/tools/propshim/build.sh $SERIAL)" >&2; exit 1; }
+ LP_BYTES=3221225472
+ REL=$(sed -n 's/^Linux version \([^ ]*\).*/\1/p' "$REPO/linux/work/kernel/b/version.txt")
+ [ -n "$REL" ] || { echo "no kernel release in linux/work/kernel/b/version.txt" >&2; exit 1; }
+-OUT=$REPO/linux/work/debian; R=/var/tmp/vegas-root   # build on the VM's own disk (ownership, xattrs)
++OUT=$REPO/linux/work/debian; R=/var/tmp/vegas-root   # build on a local Linux disk (ownership, xattrs)
+ rm -rf "$R"; mkdir -p "$OUT"
+ 
+ PKGS=systemd,systemd-sysv,udev,dbus,openssh-server,systemd-resolved,systemd-timesyncd,iproute2,iw,wpasupplicant
+@@ -33,7 +39,9 @@
+ # graphical program on workspace 2 (Home > Programs, the sign-in check's "Open in Firefox"; Q37): drawn at
+ # devPixelsPerPx 2 by overlay/etc/firefox-esr/vegas.js; Wayland only (MOZ_ENABLE_WAYLAND=1 in vegas-sway.service)
+ PKGS+=,firefox-esr
+-mmdebstrap --variant=minbase --architectures=arm64 --include="$PKGS" trixie "$R" http://deb.debian.org/debian
++# Linux port: an Ubuntu host's apt does not trust Debian's archive keys (NO_PUBKEY): use debian-archive-keyring's
++KR=(); [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] && KR=(--keyring=/usr/share/keyrings/debian-archive-keyring.gpg)
++mmdebstrap --variant=minbase --architectures=arm64 "${KR[@]}" --include="$PKGS" trixie "$R" http://deb.debian.org/debian
+ 
+ cp -a "$HERE/overlay/." "$R/"
+ find "$R/usr/lib/vegas" "$R/usr/local" -name __pycache__ -prune -exec rm -rf {} +   # test leftovers (gitignored)
+@@ -41,13 +49,15 @@
+ # keyboard v2 (wvkbd-vegas, GPL, built by linux/ui-src/wvkbd/build.sh into linux/work): installed when built, but it
+ # runs only when /etc/vegas/kbd-v2 exists (vegas-kbd); the stock wvkbd-mobintl stays the default
+ KBD_DEB=$(ls "$REPO"/linux/work/wvkbd-vegas/wvkbd-vegas_*_arm64.deb 2>/dev/null | tail -1) || true
+-if [ -n "$KBD_DEB" ]; then dpkg --root="$R" -i "$KBD_DEB" >/dev/null
++if [ -n "$KBD_DEB" ] && (( FOREIGN )); then   # the host's dpkg refuses an arm64 package: install it from inside the root
++  cp "$KBD_DEB" "$R/tmp/kbd.deb"; chroot "$R" dpkg -i /tmp/kbd.deb >/dev/null; rm -f "$R/tmp/kbd.deb"
++elif [ -n "$KBD_DEB" ]; then dpkg --root="$R" -i "$KBD_DEB" >/dev/null
+ else echo "no linux/work/wvkbd-vegas/*.deb: keyboard v1 only (linux/ui-src/wvkbd/build.sh builds v2)" >&2; fi
+ rm -f "$R"/etc/ssh/ssh_host_*                      # per-device keys on first boot (vegas-ssh-hostkeys.service)
+ ln -sf /dev/null "$R/etc/systemd/system-generators/systemd-gpt-auto-generator" 2>/dev/null || {
+   mkdir -p "$R/etc/systemd/system-generators"; ln -sf /dev/null "$R/etc/systemd/system-generators/systemd-gpt-auto-generator"; }
+ mkdir -p "$R/vendor" "$R/vendor_dlkm" "$R/android/system" "$R/config"
+-passwd -R "$R" -l root >/dev/null
++if (( FOREIGN )); then chroot "$R" passwd -l root >/dev/null; else passwd -R "$R" -l root >/dev/null; fi   # -R would load the arm64 NSS modules
+ if [ -n "$PUBKEY" ]; then install -d -m 700 "$R/root/.ssh"; echo "$PUBKEY" > "$R/root/.ssh/authorized_keys"; chmod 600 "$R/root/.ssh/authorized_keys"; fi
+ # No getty on ttyGS0 by default: with nothing reading the ACM port on the Mac, the autologin shell blocks in
+ # set_termios (output never drains), ignores SIGTERM and holds shutdown 2 x 15 s (measured 31 s on #5). Start it
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/host/70-vegas-gadget.rules gpower26-cluster-linux/linux/host/70-vegas-gadget.rules
+--- gpower26-cluster-pub/linux/host/70-vegas-gadget.rules	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/linux/host/70-vegas-gadget.rules	2026-11-26 18:01:22.587937551 -0800
+@@ -0,0 +1,9 @@
++# Linux port: keep ModemManager away from the phone's USB gadget (Linux Foundation 1d6b:0104, product "vegas Debian"
++# from init.linux, "route-B probe" from the part-1 probe initramfs). Its ACM port is a root shell on the phone, and
++# ModemManager probes new ACM ports by sending AT commands to them. (macOS has no ModemManager.)
++#
++# Install:  sudo install -m 644 linux/host/70-vegas-gadget.rules /etc/udev/rules.d/ && sudo udevadm control --reload
++ACTION!="add|change", GOTO="vegas_gadget_end"
++SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="vegas Debian", ENV{ID_MM_DEVICE_IGNORE}="1"
++SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="route-B probe", ENV{ID_MM_DEVICE_IGNORE}="1"
++LABEL="vegas_gadget_end"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/host/lpextract.sh gpower26-cluster-linux/linux/host/lpextract.sh
+--- gpower26-cluster-pub/linux/host/lpextract.sh	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/linux/host/lpextract.sh	2026-11-26 18:01:22.588012663 -0800
+@@ -0,0 +1,25 @@
++#!/usr/bin/env bash
++# Linux port: extract one logical partition from a dump of `super`, in place of AOSP's lpunpack (not packaged for
++# Ubuntu/Debian). Reads the extents with the repo's own linux/tools/lptool.py and copies them with dd.
++#
++#   linux/host/lpextract.sh <super.img> <name> [out.img]      e.g. vendor_dlkm_a -> linux/work/stock/vendor_dlkm_a.img
++#
++# A sparse super image is converted to raw first (simg2img, android-sdk-libsparse-utils). Read-only on the input.
++set -Eeuo pipefail
++SUPER=${1:?usage: lpextract.sh <super.img> <name> [out.img]}; NAME=${2:?partition name}; OUT=${3:-$NAME.img}
++HERE=$(cd "$(dirname "$0")" && pwd)
++LPTOOL=${LPTOOL:-$HERE/../tools/lptool.py}
++if [ "$(od -An -tx1 -N4 "$SUPER" | tr -d ' \n')" = 3aff26ed ]; then   # Android sparse image magic
++  RAW=$(mktemp "${TMPDIR:-/tmp}/super.raw.XXXXXX"); trap 'rm -f "$RAW"' EXIT
++  echo "sparse image: converting to raw ($RAW)"; simg2img "$SUPER" "$RAW"; SUPER=$RAW
++fi
++python3 "$LPTOOL" map "$SUPER" "$NAME" > "$OUT.map" || { rm -f "$OUT.map"; echo "lptool: no partition $NAME" >&2; exit 1; }
++[ -s "$OUT.map" ] || { rm -f "$OUT.map"; echo "$NAME has no extents (empty partition)" >&2; exit 1; }
++: > "$OUT"
++# map lines: logical_start sectors super_sector (512-byte sectors)
++while read -r logical sectors phys; do
++  dd if="$SUPER" of="$OUT" bs=1M iflag=skip_bytes,count_bytes oflag=seek_bytes conv=notrunc status=none \
++     skip=$((phys * 512)) seek=$((logical * 512)) count=$((sectors * 512))
++done < "$OUT.map"
++rm -f "$OUT.map"
++echo "$NAME -> $OUT ($(stat -c %s "$OUT") bytes)"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/host/usbnet-up.sh gpower26-cluster-linux/linux/host/usbnet-up.sh
+--- gpower26-cluster-pub/linux/host/usbnet-up.sh	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/linux/host/usbnet-up.sh	2026-11-26 18:01:22.588077535 -0800
+@@ -0,0 +1,21 @@
++#!/usr/bin/env bash
++# Linux port: bring up the phone's USB network (NCM gadget "vegas Debian" / "route-B probe") as 172.16.42.2/24 on a
++# computer where no NetworkManager or systemd-networkd brings it up and takes the DHCP lease (macOS did that by
++# itself). The phone is 172.16.42.1 and its DHCP server only ever hands out .2, so a static .2 is the same address.
++#
++#   linux/host/usbnet-up.sh [interface]     # default: the interface whose USB product is the gadget's; asks for sudo
++#
++# The interface goes away whenever the phone reboots: run it again after each Linux boot of the phone.
++set -euo pipefail
++IF=${1:-}
++if [ -z "$IF" ]; then
++  for n in /sys/class/net/*; do
++    p=$(cat "$n/device/../product" 2>/dev/null) || continue
++    case $p in "vegas Debian"|"route-B probe") IF=${n##*/}; break ;; esac
++  done
++fi
++[ -n "$IF" ] || { echo "no network interface of the phone's USB gadget (is the phone in its Linux branch?)" >&2; exit 1; }
++[ "$(id -u)" = 0 ] || exec sudo "$0" "$IF"
++ip link set "$IF" up
++ip -4 addr show dev "$IF" | grep -q 'inet 172\.16\.42\.' || ip addr add 172.16.42.2/24 dev "$IF"
++echo "$IF up: $(ip -4 -o addr show dev "$IF" | awk '{print $4}' | paste -sd' ' -); the phone is 172.16.42.1"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/host/vegas-deb.sh gpower26-cluster-linux/linux/host/vegas-deb.sh
+--- gpower26-cluster-pub/linux/host/vegas-deb.sh	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/linux/host/vegas-deb.sh	2026-11-26 18:01:22.588156053 -0800
+@@ -0,0 +1,60 @@
++#!/usr/bin/env bash
++# Linux port: stands in for the Mac setup's OrbStack arm64 VM "vegas-deb". A Debian trixie arm64 chroot, run under
++# qemu-user (binfmt_misc) on an x86_64 computer and natively on an arm64 one. The repo is bind-mounted at the same
++# path, so `orb -m vegas-deb CMD` becomes `linux/host/vegas-deb.sh run CMD` (run it from inside the repo).
++#
++#   linux/host/vegas-deb.sh create         # once, with sudo: mmdebstrap into $VEGAS_DEB_DIR with build/test packages
++#   linux/host/vegas-deb.sh run CMD ...    # CMD inside, in the current directory, as you (orb -m vegas-deb CMD)
++#   linux/host/vegas-deb.sh sudo CMD ...   # CMD inside as root                       (orb -m vegas-deb sudo CMD)
++#   linux/host/vegas-deb.sh shell          # interactive shell inside
++#
++# Env: VEGAS_DEB_DIR (default /var/tmp/vegas-deb), VEGAS_DEB_EXTRA (extra packages for create, comma separated).
++# Needs: sudo, mmdebstrap, util-linux (unshare), and on a non-arm64 computer qemu-user-binfmt (+ arch-test).
++# Each run gets its own mount namespace: /proc, /sys, /dev, /tmp and the repo are mounted for that run only and
++# disappear when it ends. Nothing on the host is changed except $VEGAS_DEB_DIR.
++set -Eeuo pipefail
++HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
++D=${VEGAS_DEB_DIR:-/var/tmp/vegas-deb}
++# wvkbd build deps (linux/ui-src/wvkbd/build.sh) + what the UI test suites and vegasdisk-test.sh use
++PKGS=build-essential,pkg-config,libwayland-dev,libwayland-bin,libxkbcommon-dev,libpango1.0-dev,libcairo2-dev,dpkg-dev
++PKGS+=,python3,python3-pytest,python3-pytest-asyncio,python3-textual,python3-evdev,f2fs-tools,dmsetup,tmux,file,ca-certificates
++[ -n "${VEGAS_DEB_EXTRA:-}" ] && PKGS+=",$VEGAS_DEB_EXTRA"
++
++usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
++need_binfmt() {
++  [ "$(uname -m)" = aarch64 ] && return 0
++  [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] && return 0
++  echo "no qemu-aarch64 binfmt handler: sudo apt install qemu-user-binfmt arch-test" >&2; exit 1
++}
++enter() {  # $1 = uid:gid inside the chroot, then the command
++  local who=$1; shift
++  [ -x "$D/bin/sh" ] || { echo "no chroot at $D: run '$0 create' first" >&2; exit 1; }
++  case $PWD/ in "$REPO"/*) ;; *) echo "run it from inside the repo ($REPO): only the repo is visible in the chroot" >&2; exit 1 ;; esac
++  need_binfmt
++  sudo unshare --mount --propagation private -- /bin/sh -euc '
++    D=$1 REPO=$2 CWD=$3 WHO=$4 TERMV=$5; shift 5
++    mount -t proc proc "$D/proc"
++    mount --rbind /sys "$D/sys"; mount --rbind /dev "$D/dev"
++    mount -t tmpfs -o mode=1777 tmpfs "$D/tmp"
++    mkdir -p "$D$REPO"; mount --rbind "$REPO" "$D$REPO"
++    cp /etc/resolv.conf "$D/etc/resolv.conf" 2>/dev/null || true
++    exec chroot --userspec="$WHO" "$D" /usr/bin/env -i HOME=/tmp TERM="$TERMV" LANG=C.UTF-8 \
++      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
++      /bin/sh -c '"'"'cd "$0" && exec "$@"'"'"' "$CWD" "$@"
++  ' sh "$D" "$REPO" "$PWD" "$who" "${TERM:-dumb}" "$@"
++}
++
++case ${1:-} in
++  create)
++    [ -e "$D" ] && { echo "$D exists already (remove it to rebuild)" >&2; exit 1; }
++    need_binfmt
++    command -v mmdebstrap >/dev/null || { echo "mmdebstrap missing: sudo apt install mmdebstrap" >&2; exit 1; }
++    # Linux port: an Ubuntu host's apt does not trust Debian's archive keys (NO_PUBKEY): use debian-archive-keyring's
++    KR=(); [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] && KR=(--keyring=/usr/share/keyrings/debian-archive-keyring.gpg)
++    sudo mmdebstrap --variant=apt --architectures=arm64 "${KR[@]}" --include="$PKGS" trixie "$D" http://deb.debian.org/debian
++    echo "vegas-deb chroot ready at $D ($(sudo du -sh "$D" | cut -f1))" ;;
++  run)   shift; [ $# -gt 0 ] || usage; enter "$(id -u):$(id -g)" "$@" ;;
++  sudo)  shift; [ $# -gt 0 ] || usage; enter 0:0 "$@" ;;
++  shell) enter "$(id -u):$(id -g)" /bin/bash ;;
++  *) usage ;;
++esac
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/initramfs/build_chooser.sh gpower26-cluster-linux/linux/initramfs/build_chooser.sh
+--- gpower26-cluster-pub/linux/initramfs/build_chooser.sh	2026-11-24 08:11:52.860424565 -0800
++++ gpower26-cluster-linux/linux/initramfs/build_chooser.sh	2026-11-26 18:01:22.588237557 -0800
+@@ -6,7 +6,7 @@
+ #     /linux/*   = busybox, init.linux, lpmap, vegasdisk, rebootbl          (linux and e variants)
+ #   base:  dry, linux = the archived KernelSU init_boot (ksuinit -> rooted Android)
+ #          e          = the archived STOCK init_boot (stock first-stage init -> unrooted Android: end state E)
+-# Then on the Mac:  linux/tools/mkimg.sh init_boot linux/work/img/chooser-<v>.ramdisk linux/work/img/init_boot_chooser_<v>.img
++# Then:             linux/tools/mkimg.sh init_boot linux/work/img/chooser-<v>.ramdisk linux/work/img/init_boot_chooser_<v>.img
+ #                   python3 linux/tools/checkimg.py init_boot linux/work/img/init_boot_chooser_<v>.img --differ <base image>
+ set -Eeuo pipefail
+ V=${1:?dry|linux|e}; SERIAL=${2:?serial of the phone whose archived init_boot is the base}
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/initramfs/build.sh gpower26-cluster-linux/linux/initramfs/build.sh
+--- gpower26-cluster-pub/linux/initramfs/build.sh	2026-11-24 08:11:52.860068402 -0800
++++ gpower26-cluster-linux/linux/initramfs/build.sh	2026-11-26 18:01:22.588336575 -0800
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env bash
+-# Build the probe initramfs (lz4 legacy cpio: lk concatenates it after the lz4-legacy vendor ramdisk, and the kernel decoder stops at a gzip member) in the Linux VM, then pack it on the Mac with mkimg.sh:
+-#   (VM)  linux/initramfs/build.sh            -> linux/work/img/probe-initramfs.cpio.gz
+-#   (Mac) linux/tools/mkimg.sh init_boot linux/work/img/probe-initramfs.cpio.gz linux/work/img/init_boot_probe.img
++# Build the probe initramfs (lz4 legacy cpio: lk concatenates it after the lz4-legacy vendor ramdisk, and the kernel decoder stops at a gzip member) on this Linux computer, then pack it with mkimg.sh:
++#   linux/initramfs/build.sh            -> linux/work/img/probe-initramfs.cpio.gz
++#   linux/tools/mkimg.sh init_boot linux/work/img/probe-initramfs.cpio.gz linux/work/img/init_boot_probe.img
+ # Needs: aarch64-linux-gnu-gcc (static), an arm64 busybox-static binary (fetched from Ubuntu ports).
+ set -Eeuo pipefail
+ HERE=$(cd "$(dirname "$0")" && pwd)
+@@ -12,8 +12,20 @@
+ BB=$W/busybox.arm64
+ if [ ! -x "$BB" ]; then
+   cd "$W"
+-  apt-get download -o APT::Architecture=arm64 busybox-static:arm64 2>/dev/null || {
+-    echo "enable arm64 ports: see linux/README.md" >&2; exit 1; }
++  # Linux port: fetch busybox-static:arm64 from Ubuntu ports (noble, as in the VM recipe) through a private apt state
++  # under linux/work, so the host's own apt sources and dpkg architectures stay untouched. BUSYBOX_DEB=<file> skips it.
++  if [ -n "${BUSYBOX_DEB:-}" ]; then cp "$BUSYBOX_DEB" .
++  else
++    KR=/usr/share/keyrings/ubuntu-archive-keyring.gpg
++    [ -s "$KR" ] || { echo "no $KR (sudo apt install ubuntu-keyring), or set BUSYBOX_DEB=<busybox-static_*_arm64.deb>" >&2; exit 1; }
++    A=$W/apt-arm64; mkdir -p "$A/etc/apt.conf.d" "$A/etc/preferences.d" "$A/etc/sources.list.d" "$A/lists/partial" "$A/cache/archives/partial"
++    : > "$A/status"
++    echo "deb [arch=arm64 signed-by=$KR] http://ports.ubuntu.com/ubuntu-ports noble main universe" > "$A/etc/sources.list"
++    AO=(-o Dir::Etc="$A/etc" -o Dir::State::Lists="$A/lists" -o Dir::State::status="$A/status" -o Dir::Cache="$A/cache"
++        -o APT::Architecture=arm64 -o APT::Architectures::=arm64 -o Debug::NoLocking=1)
++    apt-get "${AO[@]}" -qq update && apt-get "${AO[@]}" download busybox-static:arm64 \
++      || { echo "could not download busybox-static:arm64 from ports.ubuntu.com" >&2; exit 1; }
++  fi
+   dpkg-deb -x busybox-static_*_arm64.deb bbx && cp bbx/usr/bin/busybox "$BB" && rm -rf bbx busybox-static_*_arm64.deb
+ fi
+ file "$BB" | grep -q 'ARM aarch64.*statically linked' || { echo "busybox is not static arm64" >&2; exit 1; }
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/kernel/build.sh gpower26-cluster-linux/linux/kernel/build.sh
+--- gpower26-cluster-pub/linux/kernel/build.sh	2026-11-24 08:11:52.860424565 -0800
++++ gpower26-cluster-linux/linux/kernel/build.sh	2026-11-26 18:01:22.588428518 -0800
+@@ -1,12 +1,13 @@
+ #!/usr/bin/env bash
+-# Build the vegas GKI kernel (ACK android13-5.15 @ 9b2308ac0ad6) in the OrbStack x86_64 VM.
++# Build the vegas GKI kernel (ACK android13-5.15 @ 9b2308ac0ad6) natively on an x86_64 Linux computer (Google's
++# prebuilt clang r450784e is x86_64-only; the Mac setup ran this in an OrbStack x86_64 VM).
+ #
+ #   linux/kernel/build.sh stock   # gki_defconfig only: control build, must reproduce config.stock
+ #   linux/kernel/build.sh b       # + fragment.config: route B kernel
+ #
+ # Expects ~/ack (repo checkout of kernel/manifest common-android13-5.15-2025-05, with common/ at the tag
+-# android13-5.15-2025-05_r14 and prebuilts/clang/host/linux-x86/clang-r450784e). Build tree stays in the VM
+-# (~/kout/<variant>); results are copied to linux/work/kernel/<variant>/.
++# android13-5.15-2025-05_r14 and prebuilts/clang/host/linux-x86/clang-r450784e). Build tree in
++# ~/kout/<variant>; results are copied to linux/work/kernel/<variant>/.
+ set -Eeuo pipefail
+ VARIANT=${1:?usage: build.sh stock|b}
+ HERE=$(cd "$(dirname "$0")" && pwd)
+@@ -32,8 +33,9 @@
+   for o in DEVTMPFS FHANDLE AUTOFS_FS; do grep -q "^CONFIG_$o=y" "$OUT/.config" || { echo "CONFIG_$o did not stick" >&2; exit 1; }; done
+ fi
+ 
+-# Config drift report vs the stock embedded config (ignore toolchain/version lines)
+-filt() { grep -vE '^(CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|PAHOLE_VERSION|GCC_VERSION)|#)' "$1" | grep -v '^$' | sort; }
++# Config drift report vs the stock embedded config (ignore toolchain/version lines). Byte order (LC_ALL=C): with a
++# desktop locale, sort reported CONFIG_ELF_CORE as moved in an identical config.
++filt() { grep -vE '^(CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|PAHOLE_VERSION|GCC_VERSION)|#)' "$1" | grep -v '^$' | LC_ALL=C sort; }
+ diff <(filt "$STOCK") <(filt "$OUT/.config") > "$DEST/config.diff" || true
+ echo "config lines differing from stock: $(grep -c '^[<>]' "$DEST/config.diff" || true)  (see $DEST/config.diff)"
+ 
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/README.md gpower26-cluster-linux/linux/README.md
+--- gpower26-cluster-pub/linux/README.md	2026-11-24 08:11:52.855124400 -0800
++++ gpower26-cluster-linux/linux/README.md	2026-11-26 18:01:22.588517506 -0800
+@@ -1,5 +1,8 @@
+ # Linux route B on vegas: rebuilt GKI kernel + stock vendor modules
+ 
++> Linux port: run the "Mac" steps on this Linux computer and the VM steps natively or in `linux/host/vegas-deb.sh`;
++> see [../LINUX.md](../LINUX.md).
++
+ Part 1 takes one expendable phone to "the rebuilt kernel boots Android, and a Linux initramfs gives a USB shell
+ on it". The research and every rule behind this is `docs/linux-on-vegas.md` (sections 2.4, 3.4, 6 and 7.2). Debian
+ root, Wi-Fi and dual boot by swapping `init_boot_a` are part 2.
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/tools/extract_stock.sh gpower26-cluster-linux/linux/tools/extract_stock.sh
+--- gpower26-cluster-pub/linux/tools/extract_stock.sh	2026-11-24 08:11:52.861019027 -0800
++++ gpower26-cluster-linux/linux/tools/extract_stock.sh	2026-11-26 18:01:22.588616844 -0800
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ # Extract the stock -4-2 kernel config and every stock kernel module, offline.
+-# Run inside the Linux build VM (needs lz4, cpio, fsck.erofs, python3). Inputs are produced on the Mac by:
++# Run on this Linux computer (needs lz4, cpio, fsck.erofs, python3). Inputs are produced first by:
+ #   unzip boot/init_boot/vendor_boot.img from FW_42_ZIP; unpack_bootimg each into <name>/;
+ #   lpunpack -p vendor_dlkm_a -p system_dlkm_a <phone dump>/super.img
+ # Usage: linux/tools/extract_stock.sh [linux/work/stock]
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/tools/mkimg.sh gpower26-cluster-linux/linux/tools/mkimg.sh
+--- gpower26-cluster-pub/linux/tools/mkimg.sh	2026-11-24 08:11:52.861019027 -0800
++++ gpower26-cluster-linux/linux/tools/mkimg.sh	2026-11-26 18:01:22.588698108 -0800
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ # Pack a test image the way lk's flash gate is predicted to accept it (docs/linux-on-vegas.md 2.4),
+-# then run checkimg.py on it. Runs on the Mac (mkbootimg + avbtool are installed there).
++# then run checkimg.py on it. Runs on Linux: mkbootimg from apt, avbtool from AOSP external/avb (see LINUX.md).
+ #
+ #   mkimg.sh boot      <Image.gz>        <out.img>   # header v4, empty cmdline, gzip kernel
+ #   mkimg.sh init_boot <ramdisk.cpio.lz4> <out.img>  # header v4, ramdisk only (lz4 legacy, like the vendor ramdisk)
+@@ -20,7 +20,7 @@
+ case "$(head -c2 "$IN" | od -An -tx1 | tr -d ' ')" in 1f8b|0221) ;; *) echo "$IN is not gzip/lz4" >&2; exit 1 ;; esac
+ 
+ mkbootimg --header_version 4 --cmdline '' "${ARGS[@]}" --output "$OUT"
+-sz=$(stat -f%z "$OUT" 2>/dev/null || stat -c%s "$OUT")
++sz=$(stat -c %s "$OUT")
+ [ "$sz" -lt "$MIN" ] && { truncate -s "$MIN" "$OUT"; echo "padded $sz -> $MIN"; }
+ 
+ avbtool add_hash_footer --image "$OUT" --partition_name "$PART" --partition_size "$PSIZE" \
+@@ -29,4 +29,4 @@
+   --prop "com.android.build.$PART.security_patch:2024-05-05"
+ 
+ python3 "$HERE/checkimg.py" "$PART" "$OUT" --differ "$STOCK/$PART.img"
+-shasum -a 256 "$OUT"
++sha256sum "$OUT"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/tools/propshim/build.sh gpower26-cluster-linux/linux/tools/propshim/build.sh
+--- gpower26-cluster-pub/linux/tools/propshim/build.sh	2026-11-24 08:11:52.861019027 -0800
++++ gpower26-cluster-linux/linux/tools/propshim/build.sh	2026-11-26 18:01:22.588775414 -0800
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ # Build linux/work/propshim/libpropshim.so (aarch64, -nostdlib) in the amd64 build VM:
+-#   orb -m vegas-kbuild linux/tools/propshim/build.sh <serial>
++#   linux/tools/propshim/build.sh <serial>          (natively: gcc-aarch64-linux-gnu cross compiler)
+ # The property table comes from logs/<serial>/linux_b/p2/capture2/props.txt (scripts/linux_b.sh --only android-capture).
+ set -Eeuo pipefail
+ SERIAL=${1:?serial of the phone whose props.txt was captured}
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/tools/vegasdisk-test.sh gpower26-cluster-linux/linux/tools/vegasdisk-test.sh
+--- gpower26-cluster-pub/linux/tools/vegasdisk-test.sh	2026-11-24 08:11:52.861395848 -0800
++++ gpower26-cluster-linux/linux/tools/vegasdisk-test.sh	2026-11-26 18:01:22.588854173 -0800
+@@ -1,6 +1,9 @@
+ #!/bin/bash
+-# Offline test of vegasdisk on real f2fs in the arm64 VM (needs f2fs-tools, dmsetup):
+-#   orb -m vegas-deb sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk
++# Offline test of vegasdisk on real f2fs (needs root, f2fs-tools, dmsetup, the f2fs kernel module). On Linux, natively
++# with a vegasdisk built for this computer (the C is portable; the Mac setup used the arm64 VM):
++#   gcc -static -Os -Wall -Wno-format-truncation -o linux/work/vegasdisk.host linux/tools/vegasdisk.c
++#   sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk.host
++# or with the arm64 binary in the chroot: linux/host/vegas-deb.sh sudo linux/tools/vegasdisk-test.sh linux/work/vegasdisk
+ # Stack like the phone: loop (raw "userdata") -> dm-linear offset 0 (stands in for default-key) -> f2fs.
+ set -Eeuo pipefail
+ VD=$(realpath "${1:?path to the arm64 vegasdisk}")
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/linux/ui-src/wvkbd/build.sh gpower26-cluster-linux/linux/ui-src/wvkbd/build.sh
+--- gpower26-cluster-pub/linux/ui-src/wvkbd/build.sh	2026-11-24 08:11:52.861782608 -0800
++++ gpower26-cluster-linux/linux/ui-src/wvkbd/build.sh	2026-11-26 18:01:22.588976794 -0800
+@@ -1,8 +1,9 @@
+ #!/usr/bin/env bash
+ # Build keyboard v2 (design page "Vegas Touch UI" draft 6, Keyboard v2; spec 6.2): wvkbd 0.21 with our layout,
+-# installed on the phone as /usr/bin/wvkbd-vegas. Runs natively in the arm64 Debian VM, no sudo:
+-#   orb -m vegas-deb linux/ui-src/wvkbd/build.sh
+-# Build deps (once, in the VM): sudo apt-get install build-essential pkg-config libwayland-dev libwayland-bin \
++# installed on the phone as /usr/bin/wvkbd-vegas. Runs natively in arm64 Debian, no sudo; on Linux in the
++# vegas-deb chroot (Linux port of the arm64 VM):
++#   linux/host/vegas-deb.sh run linux/ui-src/wvkbd/build.sh
++# Build deps (once, in the VM; the vegas-deb chroot has them): sudo apt-get install build-essential pkg-config libwayland-dev libwayland-bin \
+ #   libxkbcommon-dev libpango1.0-dev libcairo2-dev dpkg-dev
+ # Source: the vendored tree linux/work/ref/moto-g-power-2025-omarchy/vendor/wvkbd (0.21 + upstream e14b53a, plus an
+ # opt-in WVKBD_IMMEDIATE_DRAW=1 patch) if present, else the upstream v0.21 tarball pinned by sha256. WVKBD_SRC=<dir>
+@@ -19,7 +20,7 @@
+ TARBALL_SHA=e0a88358cf5a76f812a766f9323a2633da1297bfb11a1e38d420689efdd26f9d
+ VENDORED=$REPO/linux/work/ref/moto-g-power-2025-omarchy/vendor/wvkbd
+ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1763856000}   # 2025-11-23 00:00 UTC: fixed mtimes in the .deb/tar
+-[ "$(uname -m)" = aarch64 ] || { echo "build.sh: run it in the arm64 VM (orb -m vegas-deb ...)" >&2; exit 1; }
++[ "$(uname -m)" = aarch64 ] || { echo "build.sh: run it in arm64 Debian: linux/host/vegas-deb.sh run linux/ui-src/wvkbd/build.sh" >&2; exit 1; }
+ 
+ mkdir -p "$OUT"; rm -rf "$OUT/src" "$OUT/pkg" "$OUT/pkgwork"
+ if [ -n "${WVKBD_SRC:-}" ]; then SRC=$WVKBD_SRC; ORIGIN="WVKBD_SRC=$SRC"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/LINUX.md gpower26-cluster-linux/LINUX.md
+--- gpower26-cluster-pub/LINUX.md	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/LINUX.md	2026-11-26 18:01:22.492667909 -0800
+@@ -0,0 +1,144 @@
++# Linux port
++
++This directory is `gpower26-cluster-pub` (upstream commit `308a30f`) with its scripts ported from macOS to Linux,
++so the whole repo runs from a Linux computer instead of a Mac. The original checkout next to it,
++`../gpower26-cluster-pub`, is unchanged. The port is in [LINUX-PORT.patch](LINUX-PORT.patch) (`diff -ruN` against the
++original), so it can be reapplied to a newer upstream. Route E fixes that are not about Linux sit on top of it, in
++[ROUTE-E-FIXES.patch](ROUTE-E-FIXES.patch) (see [Fixes on top of the port](#fixes-on-top-of-the-port)). Ported
++2026-11-26 on Ubuntu 26.04 x86_64.
++
++To port a newer upstream checkout: `cd <checkout> && patch -p1 < .../LINUX-PORT.patch && chmod +x scripts/host-check.sh
++linux/host/*.sh && patch -p1 < .../ROUTE-E-FIXES.patch`. A plain diff does not carry the executable bit of new files.
++Leave out the fixes upstream already has.
++
++Everything in `README.md`, `linux/README.md` and the docs still applies. Only the host side changes: read "Mac" as
++"this computer", and use the replacements below for the two OrbStack VMs and the macOS commands.
++
++## Set up the computer
++
++```bash
++scripts/host-check.sh                      # read-only: what is missing, per area, and one `sudo apt install ...` line
++```
++
++Packages (Ubuntu/Debian names):
++
++```bash
++sudo apt install adb fastboot android-sdk-platform-tools-common sqlite3 zstd unzip openssh-client netcat-openbsd \
++  iputils-ping iproute2 lz4 cpio file python3-venv
++# image and kernel builds (route B / end state E)
++sudo apt install gcc-aarch64-linux-gnu mkbootimg android-sdk-libsparse-utils erofs-utils mmdebstrap dwarves repo \
++  bc bison flex libssl-dev libelf-dev ubuntu-keyring debian-archive-keyring
++# arm64 on an x86_64 computer (Debian image, vegas-deb chroot)
++sudo apt install qemu-user-binfmt arch-test
++```
++
++Not in apt:
++- **avbtool** (used by `linux/tools/mkimg.sh`): after the kernel source sync it is in
++  `~/ack/prebuilts/kernel-build-tools/linux-x86/bin/avbtool` (an x86_64 binary): run `mkimg.sh` with
++  `PATH=$HOME/ack/prebuilts/kernel-build-tools/linux-x86/bin:$PATH`. Otherwise AOSP's `avbtool.py`
++  (`platform/external/avb`) saved as an executable `avbtool` on `PATH`.
++- **lpunpack** (used in `linux/README.md` phase 0, step 1): use `linux/host/lpextract.sh <super.img> <name> [out]`
++  instead. It reads the extents with the repo's own `lptool.py` and copies them with `dd`.
++
++Python environment, as on the Mac:
++
++```bash
++python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt -r vegas-freedom/requirements.txt
++```
++
++USB:
++- adb/fastboot without root need the Android udev rules (`android-sdk-platform-tools-common`).
++- If ModemManager runs, install the gadget rule. Otherwise ModemManager sends AT commands to the phone's serial
++  console, which is a root shell:
++  `sudo install -m 644 linux/host/70-vegas-gadget.rules /etc/udev/rules.d/ && sudo udevadm control --reload`
++
++## The two VMs
++
++| Mac (OrbStack) | Linux |
++|---|---|
++| `vegas-kbuild` (x86_64 Ubuntu 24.04): kernel, chooser, initramfs, propshim | **native** on an x86_64 computer: run the same commands without `orb -m vegas-kbuild` |
++| `vegas-deb` (arm64 Debian trixie): Debian image | **native as root**: `sudo VEGAS_SERIAL=<serial> linux/debian/build.sh "$(cat ~/.ssh/id_ed25519.pub)"` (arm64 runs under qemu-user on x86_64) |
++| `vegas-deb`: wvkbd keyboard build, UI test suites, `vegasdisk-test.sh` | **`linux/host/vegas-deb.sh`**: an arm64 trixie chroot. `create` once, then `run CMD` / `sudo CMD` / `shell` |
++
++So `orb -m vegas-kbuild CMD` becomes `CMD`, and `orb -m vegas-deb [sudo] CMD` becomes
++`linux/host/vegas-deb.sh run|sudo CMD`, except for `linux/debian/build.sh`, which runs as root on the host.
++
++- `linux/initramfs/build.sh` downloads `busybox-static:arm64` from Ubuntu ports through a private apt state in
++  `linux/work/initramfs/apt-arm64`. The host's apt sources and dpkg architectures are not touched. To use a
++  `.deb` you already have instead, set `BUSYBOX_DEB=<file>`.
++- The kernel recipe still expects `~/ack` and builds in `~/kout/<variant>`.
++
++## Talking to the phone's Linux branch
++
++macOS finds the "vegas Debian" network port with `networksetup` and brings it up by itself. On Linux:
++
++- **Interface:** `linux_b.sh` finds it through sysfs: the network interface whose USB device's `product` is
++  `vegas Debian` or `route-B probe`.
++- **IPv4:** NetworkManager brings the interface up and takes the DHCP lease (`172.16.42.2`) by itself. Without
++  NetworkManager or systemd-networkd the interface stays down. Run `linux/host/usbnet-up.sh` after each Linux boot
++  of the phone; it sets `172.16.42.2/24` and asks for sudo. `linux_b.sh` prints this hint when it sees the
++  interface without an address.
++- **IPv6 link-local fallback:** as before, once the interface is up: `ip -6 addr`, then `ping -6 ff02::1%<if>`.
++- **Serial console:** `/dev/ttyACM*` instead of `/dev/cu.usbmodem*`, for example `screen /dev/ttyACM0`.
++
++## What changed
++
++| File | Change |
++|---|---|
++| all scripts | `shasum -a 256` → `sha256sum` (same output and `-c` format); `stat -f %z` → `stat -c %s` |
++| `scripts/linux_b.sh` | interface from sysfs (`networksetup` was macOS); `ip -6 addr` instead of `ifconfig`; `ping -6 -W` instead of `ping6` + a `perl` alarm, and `-W1` instead of `-t1` (`-t` is the TTL on Linux); `/dev/ttyACM*`; `od` instead of `xxd`; GNU tar without `--no-mac-metadata`; `printf %.0f` for the partition byte sum (mawk prints big numbers as floats); the lease hints; `VEGAS_SYSFS` for offline tests |
++| `scripts/archive_backup.sh` | `tar --wildcards` (GNU tar matches extraction patterns literally); `apt` instead of `brew` in the message |
++| `scripts/route_d.sh`, `phone.sh`, `bench.py`, `lib.sh` | messages and comments ("on the Mac" → "on this computer") |
++| `linux/debian/build.sh` | runs as root on the host; checks for qemu binfmt on x86_64; installs the arm64 keyboard `.deb` and locks root from inside the arm64 root (`chroot`), because the host's dpkg and `passwd -R` can't handle a foreign architecture; gives `mmdebstrap` `--keyring` from `debian-archive-keyring` (an Ubuntu host's apt has no Debian keys: `NO_PUBKEY`, found on the first real build 2026-11-26; same in `linux/host/vegas-deb.sh`, and `scripts/host-check.sh` checks for it) |
++| `linux/initramfs/build.sh` | private apt state for `busybox-static:arm64`, or `BUSYBOX_DEB` |
++| `linux/ui-src/wvkbd/build.sh`, `linux/tools/vegasdisk-test.sh`, `tests/ui-seed/tests/run.sh` | `vegas-deb.sh` instead of `orb -m vegas-deb`; vegasdisk test can use a host build |
++| `linux/kernel/build.sh` | native instead of a VM; the config report sorts with `LC_ALL=C` (with a desktop locale it showed `CONFIG_ELF_CORE` as moved in an identical config) |
++| `linux/tools/{mkimg,extract_stock}.sh`, `propshim/build.sh`, `build_chooser.sh` | comments: native instead of a VM |
++| new: `scripts/host-check.sh`, `linux/host/{vegas-deb.sh,lpextract.sh,usbnet-up.sh,70-vegas-gadget.rules}` | see above |
++
++The other test scripts under `tests/ui-seed/` still say `orb -m vegas-deb ...` in their header comments. Read it as
++`linux/host/vegas-deb.sh run|sudo ...`. The session tests need sway/tmux in the chroot
++(`VEGAS_DEB_EXTRA=sway,foot,... linux/host/vegas-deb.sh create`).
++
++## Fixes on top of the port
++
++`ROUTE-E-FIXES.patch` (2026-11-26) holds three changes to route E that apply on the Mac as well. Single copies for an
++upstream checkout: `../route-e-stages.patch`, `../route-e-lsh.patch` (applied to the Mac Studio's checkout: the first).
++
++**1. Shared stage file.** Route D (`route_d.sh`, also `upgrade.sh`/`downgrade.sh`) and route E (`route_e.sh` = `linux_b.sh`)
++record progress in the same `logs/<serial>/stages.json`, and `preflight`, `setup` and `root` are stage names in both.
++After route D, a plain `route_e.sh <serial>` took those as done and skipped them. Skipping `preflight` meant the
++missing unlock lk was only found at the `UNLOCK` prompt. Skipping `setup` and `root` would have left out the
++post-unlock IMEI check and root.
++
++- `scripts/lib.sh`: each stage entry records the route that wrote it.
++- `scripts/linux_b.sh`: `lb_stage_status` counts a stage as done only if route E wrote it. Older entries have no route;
++  `preflight`, `setup` and `root` among them count only if `logs/<serial>/linux_b.log` shows route E finishing them.
++- `linux/README.md`: one line.
++
++**2. Escape sequences from the probe shell.** The busybox shell behind the probe's telnetd asks the terminal for the
++cursor position (`ESC[6n`). Route E printed that output (`summary.txt`), the terminal answered `ESC[87;5R` into
++stdin, and the next `confirm` read it as part of the typed token (seen on the phone, 2026-11-26: "not confirmed
++(typed '^[[87;5R^[[87;5RFLASH <serial>' ...)", nothing done). `lsh` now strips escape sequences from the telnet output.
++
++**3. `--confirm` (pre-supplied tokens).** `route_e.sh <serial> --confirm "FLASH <serial>" [--confirm "UNLOCK <serial>"]`
++answers those typed-token prompts by itself, the owner's go-ahead for that phone (as `route_d.sh --auto --confirm`).
++Only `FLASH`/`UNLOCK` tokens for the serial being run are accepted (anything else stops the script before it touches a
++device); a prompt for a token not given still asks; `manual` steps (keys, the phone's screen) still wait for a person.
++Without `--confirm` nothing changes.
++
++## What was verified
++
++| Check | Result |
++|---|---|
++| `bash -n` on every shell script, `py_compile` on every Python script | pass (2026-11-26) |
++| New Linux helpers in `linux_b.sh`, on a fake sysfs and fake `ip`/`ping` (`usb_product_if`, `acm_ports`, `ll_phone`) | pass |
++| `lpextract.sh` on a synthetic super image and extent map | pass |
++| `tar --wildcards` read of `*/SHA256SUMS` from a `.tar.zst` (the old form fails on GNU tar); `scripts/host-check.sh` on this computer | pass |
++| `LINUX-PORT.patch`, then `ROUTE-E-FIXES.patch`, on a fresh copy of upstream `308a30f` reproduces this directory (code; the phone's data and binaries in `logs/`, `backups/`, `tools/`, `linux/work/` are local) | pass (2026-11-26) |
++| Fix 2: on the probe output saved from the phone, 2 escape bytes before, 0 after, nothing else changed. Fix 3: 9 offline checks (pre-supplied token answers only its prompt, other tokens still ask, wrong typing refused, other phone's or other kind of token refused) and the real script refusing a token for another serial before any device access | pass |
++| Fix 1 (stage file): `bash -n`; 15 offline checks of `lb_stage_status` and the route-tagged entries; a simulated plain run on route-D state runs `preflight`, `setup` and `root` (the old code skips them) | pass (here, and on the Mac with bash 3.2) |
++| Phase 0 on this computer (2026-11-26): `~/ack` sync (`common/` at `9b2308ac0ad6`); `lpextract.sh` on a real `super` dump; `extract_stock.sh` (202 + 197 modules); `initramfs/build.sh` incl. the busybox download; `mkimg.sh` for `init_boot_probe.img`, `boot_4a.img`, `boot_4b.img` (`checkimg.py` OK); `kernel/build.sh stock` and `b` (~22 min each, full-LTO link); `modcrc.py` on both (399 modules, 18,683 imports, 0 mismatch, 0 missing); `btfdiff.sh` (0 changed or removed, 25 added) | pass. The images were then used by route E on the Mac Studio, and from 16:42 on this computer |
++| Route E against the phone from this computer (2026-11-26): `fbcheck`, `root` (`reroot.sh` + `permroot.sh`), `probe-init-boot` (probe on the stock kernel: 186 modules, 0 failed; USB gadget, `usbnet-up.sh`, telnet, `rebootbl`) | pass |
++| Route E end to end from this computer (2026-11-26, one phone): all 20 stages to end state E: `boot-4b` (Android on the kernel built here), `linux-shell`, `lp-create`, chooser images built here (`dry`, `linux`, `e`), `android-capture`, `propshim` + `linux/debian/build.sh` (arm64 under qemu-user, 7 min), `rootfs-flash`, `debian-boot` (SSH over USB, 0 failed units), `state-e`, `state-e-check` | pass |
++| `vegas-deb.sh create`; `vegasdisk-test.sh`; the `/data` main root (`datadisk-*`); keyboard v2 (`wvkbd-vegas`) | **not run** yet |
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/README.md gpower26-cluster-linux/README.md
+--- gpower26-cluster-pub/README.md	2026-11-24 08:11:52.849138001 -0800
++++ gpower26-cluster-linux/README.md	2026-11-26 18:01:22.589186551 -0800
+@@ -1,5 +1,8 @@
+ # gpower26-cluster-pub
+ 
++> **Linux port** of this repo (upstream `308a30f`): runs from a Linux computer instead of a Mac. Setup, the VM
++> replacements and what changed: [LINUX.md](LINUX.md).
++
+ Tooling that turns Motorola moto g power (2026) phones (XT2617V, product `vegas`, MediaTek MT6835) into a small phone
+ cluster, driven from a Mac over adb and fastboot. It is mostly bash, plus two terminal dashboards and a Debian image
+ that boots on the phone.
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/archive_backup.sh gpower26-cluster-linux/scripts/archive_backup.sh
+--- gpower26-cluster-pub/scripts/archive_backup.sh	2026-11-24 08:11:52.861872107 -0800
++++ gpower26-cluster-linux/scripts/archive_backup.sh	2026-11-26 18:01:22.589282813 -0800
+@@ -10,7 +10,7 @@
+ SRC="${1:-$(ls -dt "$ROOT"/vegas-freedom/backups/stock_* 2>/dev/null | head -1)}"
+ [ -d "$SRC" ] || { echo "No dump dir found. Pass one explicitly." >&2; exit 1; }
+ [ -f "$SRC/SHA256SUMS" ] || { echo "Dump has no SHA256SUMS (incomplete?): $SRC" >&2; exit 1; }
+-command -v zstd >/dev/null || { echo "zstd not installed (brew install zstd)" >&2; exit 1; }
++command -v zstd >/dev/null || { echo "zstd not installed (sudo apt install zstd)" >&2; exit 1; }
+ gp() { sed -n "s/^\[$1\]: \[\(.*\)\]/\1/p" "$SRC/getprop.txt" 2>/dev/null; }
+ SERIAL="$(gp ro.serialno)";        SERIAL="${SERIAL:-unknown}"
+ BUILD="$(gp ro.build.display.id)"; BUILD="${BUILD:-unknown}"
+@@ -26,8 +26,8 @@
+   tar -C "$(dirname "$SRC")" -cf - "$(basename "$SRC")" | zstd -T0 -3 -q -f -o "$OUT.part"
+ else
+   echo "Reference for build $BUILD: $(basename "$REF")"
+-  # macOS tar is bsdtar: patterns match natively (GNU tar would need --wildcards).
+-  REFSUMS="$(zstd -dc "$REF" | tar -xOf - '*/SHA256SUMS' | awk '{print $1}' | sort -u)"
++  # GNU tar matches member names literally on extraction unless --wildcards (macOS bsdtar matched patterns natively).
++  REFSUMS="$(zstd -dc "$REF" | tar --wildcards -xOf - '*/SHA256SUMS' | awk '{print $1}' | sort -u)"
+   [ -n "$REFSUMS" ] || { echo "could not read SHA256SUMS from reference $REF" >&2; exit 1; }
+   # Partition .img files whose sha256 is NOT in the reference = device-unique / differing.
+   uniq_files=()
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/bench.py gpower26-cluster-linux/scripts/bench.py
+--- gpower26-cluster-pub/scripts/bench.py	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/bench.py	2026-11-26 18:01:22.589380267 -0800
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""Bench TUI: drive route D (scripts/route_d.sh) for the phones on this Mac's USB ports.
++"""Bench TUI: drive route D (scripts/route_d.sh) for the phones on this computer's USB ports.
+ 
+     .venv/bin/python scripts/bench.py
+ 
+@@ -214,7 +214,7 @@
+         running = sum(1 for j in self.jobs.values() if j.proc and j.proc.returncode is None)
+         self.w_status.update(
+             f" modem flash: {'ON (md1img-unlock)' if self.modem else 'OFF (--no-modem)'}   jobs running: {running}"
+-            f"   bench = this Mac (3 USB ports)")
++            f"   bench = this computer (3 USB ports)")
+ 
+     # ---------- device list ----------
+     @work(thread=True, exclusive=True, group="scan")
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/downgrade.sh gpower26-cluster-linux/scripts/downgrade.sh
+--- gpower26-cluster-pub/scripts/downgrade.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/downgrade.sh	2026-11-26 18:01:22.589492910 -0800
+@@ -50,7 +50,7 @@
+ echo "######## downgrade $S $(date '+%F %T') lk=$LK_LABEL from=${FROM:-start} only=${ONLY:-} auto=$FARM_AUTO"
+ 
+ WORK="$ROOT/logs/$S/fw-extract"   # firmware is unzipped here (logs/ is gitignored); removed on success
+-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
++img_sha() { sha256sum "$1" | awk '{print $1}'; }
+ 
+ # ---------------- stages ----------------
+ st_preflight() {
+@@ -58,11 +58,11 @@
+   [[ -f "$LK_IMG" ]] || die "missing $LK_IMG (see tools/locked/README.md)"
+   [[ -f "$MD_UNLOCK_33" ]] || die "missing $MD_UNLOCK_33"
+   [[ -f "$FW_BASE_ZIP" ]] || die "missing base firmware zip $FW_BASE_ZIP"
+-  (cd "$ROOT/tools/locked" && grep -E ' (lk-rollback-3-3|lk-no-avb-3-3|md1img-unlock-3-3)\.img$' SHA256SUMS | shasum -a 256 -c -) \
++  (cd "$ROOT/tools/locked" && grep -E ' (lk-rollback-3-3|lk-no-avb-3-3|md1img-unlock-3-3)\.img$' SHA256SUMS | sha256sum -c -) \
+     || die "downgrade images missing or hash mismatch (see tools/locked/README.md)"
+   if ((FW_HASH)); then
+     info "hashing the 5.6 GB base firmware (pass --no-fw-hash to skip)…"
+-    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_BASE_ZIP")\$" SHA256SUMS | shasum -a 256 -c -) \
++    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_BASE_ZIP")\$" SHA256SUMS | sha256sum -c -) \
+       || die "base firmware hash mismatch (see tools/locked/SHA256SUMS)"
+   else
+     info "skipping base-firmware hash (--no-fw-hash)"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/host-check.sh gpower26-cluster-linux/scripts/host-check.sh
+--- gpower26-cluster-pub/scripts/host-check.sh	1969-12-31 16:00:00.000000000 -0800
++++ gpower26-cluster-linux/scripts/host-check.sh	2026-11-26 18:01:22.589564575 -0800
+@@ -0,0 +1,78 @@
++#!/usr/bin/env bash
++# Linux port: read-only check of this computer for the cluster scripts. Changes nothing, talks to no phone.
++#
++#   scripts/host-check.sh            # every area
++#   scripts/host-check.sh phone      # only: phone (route D / phone.sh / farm), builds (route B/E images), arm64, usb
++#
++# Prints MISSING lines and one `sudo apt install ...` line for everything apt can provide.
++set -uo pipefail
++ROOT="$(cd "$(dirname "$0")/.." && pwd)"
++AREA=${1:-all}
++miss=0 pkgs=()
++ok()   { printf '  [ OK ] %s\n' "$*"; }
++bad()  { printf '  [MISS] %s\n' "$*"; miss=$((miss + 1)); }
++note() { printf '  [NOTE] %s\n' "$*"; }
++# need CMD PACKAGE (PACKAGE "-" = not in apt; then a hint follows)
++need() {
++  local c=$1 p=$2; shift 2
++  if command -v "$c" >/dev/null 2>&1; then ok "$c ($(command -v "$c"))"
++  else bad "$c${*:+ - $*}"; [ "$p" != - ] && pkgs+=("$p"); fi
++}
++area() { [ "$AREA" = all ] || [ "$AREA" = "$1" ]; }
++
++echo "host: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}") $(uname -m)"
++
++if area phone; then
++  echo "== phone: route_d.sh, downgrade/upgrade.sh, phone.sh, farm.py/bench.py, linux_b.sh (host side)"
++  need adb adb; need fastboot fastboot
++  for c in python3:python3 sqlite3:sqlite3 zstd:zstd unzip:unzip ssh:openssh-client nc:netcat-openbsd \
++           ping:iputils-ping ip:iproute2 timeout:coreutils sha256sum:coreutils od:coreutils lz4:lz4; do need "${c%%:*}" "${c#*:}"; done
++  if nc -h 2>&1 | grep -q OpenBSD; then ok "nc is OpenBSD netcat (-z -w)"; else note "nc is not OpenBSD netcat: linux_b.sh expects its -z/-w behaviour (apt install netcat-openbsd)"; fi
++  if [ -x "$ROOT/.venv/bin/python" ] && "$ROOT/.venv/bin/python" -c 'import textual' 2>/dev/null; then ok ".venv with textual"
++  else bad ".venv with textual: python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt -r vegas-freedom/requirements.txt"; pkgs+=(python3-venv); fi
++fi
++
++if area builds; then
++  echo "== builds: kernel, chooser/initramfs, boot images, Debian image (linux/README.md, LINUX.md)"
++  need aarch64-linux-gnu-gcc gcc-aarch64-linux-gnu; need cpio cpio; need file file
++  need mkbootimg mkbootimg; need unpack_bootimg mkbootimg
++  need avbtool - "not in apt: AOSP external/avb avbtool.py on PATH (LINUX.md)"
++  need img2simg android-sdk-libsparse-utils; need simg2img android-sdk-libsparse-utils
++  need fsck.erofs erofs-utils; need mkfs.ext4 e2fsprogs; need mmdebstrap mmdebstrap; need depmod kmod
++  need pahole dwarves; need repo repo; need bc bc; need bison bison; need flex flex
++  for c in libssl-dev libelf-dev; do dpkg -s "$c" >/dev/null 2>&1 && ok "$c" || { bad "$c"; pkgs+=("$c"); }; done
++  [ -s /usr/share/keyrings/ubuntu-archive-keyring.gpg ] && ok "ubuntu-archive-keyring (busybox:arm64 for initramfs/build.sh)" \
++    || { bad "ubuntu-archive-keyring.gpg (or set BUSYBOX_DEB for linux/initramfs/build.sh)"; pkgs+=(ubuntu-keyring); }
++  [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] && ok "debian-archive-keyring (mmdebstrap trixie: Debian image, vegas-deb.sh)" \
++    || { bad "debian-archive-keyring.gpg (mmdebstrap cannot verify Debian trixie without it)"; pkgs+=(debian-archive-keyring); }
++  note "lpunpack is not packaged: linux/host/lpextract.sh does its job on a super dump"
++fi
++
++if area arm64; then
++  echo "== arm64: Debian image (mmdebstrap arm64) and linux/host/vegas-deb.sh (the former vegas-deb VM)"
++  if [ "$(uname -m)" = aarch64 ]; then ok "native arm64"
++  elif [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then ok "qemu-aarch64 binfmt handler"
++  else bad "qemu-aarch64 binfmt handler (arm64 programs on this $(uname -m) computer)"; pkgs+=(qemu-user-binfmt arch-test); fi
++  need unshare util-linux; need chroot coreutils
++  [ -x "${VEGAS_DEB_DIR:-/var/tmp/vegas-deb}/bin/sh" ] && ok "vegas-deb chroot at ${VEGAS_DEB_DIR:-/var/tmp/vegas-deb}" \
++    || note "no vegas-deb chroot yet (only for wvkbd and the UI tests): linux/host/vegas-deb.sh create"
++fi
++
++if area usb; then
++  echo "== usb: permissions and the phone's Debian gadget"
++  if ls /etc/udev/rules.d/*android* /lib/udev/rules.d/*android* /usr/lib/udev/rules.d/*android* >/dev/null 2>&1; then ok "Android udev rules (adb/fastboot without root)"
++  else bad "Android udev rules"; pkgs+=(android-sdk-platform-tools-common); fi
++  if [ -f /etc/udev/rules.d/70-vegas-gadget.rules ]; then ok "70-vegas-gadget.rules (ModemManager ignores the phone's serial console)"
++  elif systemctl is-active --quiet ModemManager 2>/dev/null; then
++    bad "ModemManager runs and 70-vegas-gadget.rules is not installed: sudo install -m 644 linux/host/70-vegas-gadget.rules /etc/udev/rules.d/ && sudo udevadm control --reload"
++  else ok "ModemManager not running"; fi
++  if systemctl is-active --quiet NetworkManager 2>/dev/null; then ok "NetworkManager: takes a DHCP lease on the phone's USB network (172.16.42.2) by itself"
++  else note "no NetworkManager: get a DHCP lease on the phone's USB interface yourself (networkctl / dhclient), or use its IPv6 link-local address"; fi
++fi
++
++echo
++if (( miss == 0 )); then echo "all present"
++else
++  echo "$miss missing"
++  if (( ${#pkgs[@]} )); then printf 'sudo apt install'; printf ' %s' $(printf '%s\n' "${pkgs[@]}" | sort -u); echo; fi
++fi
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/lib.sh gpower26-cluster-linux/scripts/lib.sh
+--- gpower26-cluster-pub/scripts/lib.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/lib.sh	2026-11-26 18:01:22.589665586 -0800
+@@ -35,7 +35,7 @@
+ }
+ is_root() { [[ "$(ash id 2>/dev/null)" == *uid=0* ]]; }
+ in_adb() { adb devices | awk 'NR>1 && $2=="device"{print $1}' | grep -qx "$S"; }
+-# Concurrent `fastboot devices` calls on macOS can miss a phone (USB claim race, seen 2026-11-20): retry before "no".
++# Concurrent `fastboot devices` calls can miss a phone (USB claim race, seen on macOS 2026-11-20): retry before "no".
+ in_fastboot() {
+   local i; for i in 1 2 3 4 5; do
+     fastboot devices 2>/dev/null | awk '{print $1}' | grep -qx "$S" && return 0
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/linux_b.sh gpower26-cluster-linux/scripts/linux_b.sh
+--- gpower26-cluster-pub/scripts/linux_b.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/linux_b.sh	2026-11-26 18:01:22.589813385 -0800
+@@ -38,15 +38,38 @@
+ # the one asked for, `systemctl reboot` it to Android and wait, so every stage starts from Android as before.
+ # Exception: --only deb-update works on the running Debian itself (no reboot; DEB_IP is where it was found).
+ DEB_IP=""
++# Linux port: the gadget's USB product string names this computer's port for it: "vegas Debian" (init.linux) or
++# "route-B probe" (part-1 init). macOS read it with `networksetup -listallhardwareports`; Linux reads sysfs.
++SYSFS=${VEGAS_SYSFS:-/sys}   # a fake tree for offline tests
++usb_product_if() {  # $1 = product strings as an ERE -> the first network interface on a USB device with that product
++  local n p
++  for n in "$SYSFS"/class/net/*; do
++    p=$(cat "$n/device/../product" 2>/dev/null) || continue
++    [[ $p =~ ^($1)$ ]] && { echo "${n##*/}"; return 0; }
++  done
++  return 0
++}
++acm_ports() {  # the ACM serial ports (/dev/ttyACM*) of the phone's gadget (macOS: /dev/cu.usbmodem*)
++  local t p
++  for t in "$SYSFS"/class/tty/ttyACM*; do
++    p=$(cat "$t/device/../product" 2>/dev/null) || continue
++    [[ $p =~ ^(vegas Debian|route-B probe)$ ]] && echo "/dev/${t##*/}"
++  done
++  return 0
++}
++ll_own() { ip -6 -o addr show dev "$1" scope link 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}'; }
++ll_phone() {  # $1 = interface -> the fe80 address answering ff02::1 that is not this computer's own
++  local own; own=$(ll_own "$1")
++  ping -6 -c2 -i1 -W1 "ff02::1%$1" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^${own:-none}%" | head -1 || true
++}
+ debian_to_android() {  # $1 = serial
+   local want=$1 ip ifc own ser i cands=(172.16.42.1)
+   local SSHP=(ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+               -o ConnectTimeout=5 -o ServerAliveInterval=2 -o ServerAliveCountMax=3)
+   { adb devices | awk 'NR>1 && $2=="device"{print $1}'; fastboot devices 2>/dev/null | awk '{print $1}'; } | grep -qx "$want" && return 0
+-  ifc=$(networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: vegas Debian$/{f=1; next} f && /^Device:/{print $2; f=0}' | head -1)
++  ifc=$(usb_product_if 'vegas Debian')
+   if [[ -n $ifc ]]; then
+-    own=$(ifconfig "$ifc" 2>/dev/null | awk '/inet6 fe80/{sub(/%.*/, "", $2); print $2; exit}' || true)
+-    ip=$(ping6 -c2 -i1 "ff02::1%$ifc" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^$own%" | head -1 || true)
++    ip=$(ll_phone "$ifc")
+     [[ -n $ip ]] && cands+=("$ip")
+   fi
+   [[ -n ${VEGAS_DEBIAN_IP:-} ]] && cands+=("$VEGAS_DEBIAN_IP")
+@@ -118,7 +141,7 @@
+   confirm "FLASH $S" "flash $part <- $(basename "$img") ($kind) on $S"
+   fastboot -s "$S" flash "$part" "$img" || die "flash $part refused by lk (nothing written per LG-1); compare with docs/linux-on-vegas.md 2.4"
+   info "after flash: $(slotvars)"
+-  echo "$(date '+%F %T') $part $(shasum -a 256 "$img" | cut -c1-16) $kind" >> "$L/flashes.txt"
++  echo "$(date '+%F %T') $part $(sha256sum "$img" | cut -c1-16) $kind" >> "$L/flashes.txt"
+ }
+ android_boot() {  # reboot from fastboot into Android and wait; counts a failed boot
+   fastboot -s "$S" reboot >/dev/null 2>&1 || true
+@@ -131,28 +154,28 @@
+   local i; for ((i = 0; i < 30; i++)); do nc -z -w 2 "$PHONE_IP" 23 >/dev/null 2>&1 && return 0; sleep 1; done
+   info "[WARN] no telnet on $PHONE_IP:23 after 30 s"; return 1
+ }
+-# The Mac can miss the DHCP lease (USB link drops once at boot -> it self-assigns 169.254.x and does not retry soon).
+-# Then use the phone's IPv6 link-local address on the "vegas Debian" interface: ssh/nc/ping6 all take fe80::…%enN.
+-ncm_if() {  # the gadget's product string names the Mac port: "vegas Debian" (init.linux) or "route-B probe" (part-1 init)
+-  networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: (vegas Debian|route-B probe)$/{f=1; next} f && /^Device:/{print $2; f=0}' | head -1; }  # no awk exit: SIGPIPE + pipefail
+-ll_phone() {  # $1 = interface -> the fe80 address answering ff02::1 that is not the Mac's own
+-  local own; own=$(ifconfig "$1" 2>/dev/null | awk '/inet6 fe80/{sub(/%.*/, "", $2); print $2; exit}')
+-  ping6 -c2 -i1 "ff02::1%$1" 2>/dev/null | awk '/bytes from fe80/{a=$4; sub(/[,:]$/, "", a); print a}' | grep -v "^$own%" | head -1 || true
+-}
+-phone_ping() {  # macOS ping6 has no reply timeout (waits ~10 s on a miss): bound it to 2 s like ping -t1
+-  case $PHONE_IP in *:*) perl -e 'alarm 2; exec @ARGV' ping6 -c1 "$PHONE_IP" ;; *) ping -c1 -t1 "$PHONE_IP" ;; esac >/dev/null 2>&1; }
++# This computer can miss the DHCP lease (the USB link drops once at boot). Then use the phone's IPv6 link-local address
++# on the "vegas Debian" interface: ssh/nc/ping all take fe80::…%<interface>. (usb_product_if, ll_phone: see the top.)
++ncm_if() { usb_product_if 'vegas Debian|route-B probe'; }
++phone_ping() {  # one echo, 2 s at most (iputils -W = reply timeout; on Linux `ping -t` is the TTL)
++  case $PHONE_IP in *:*) ping -6 -c1 -W2 "$PHONE_IP" ;; *) ping -c1 -W2 "$PHONE_IP" ;; esac >/dev/null 2>&1; }
+ wait_linux_usb() {  # NCM first (IPv4, then IPv6 link-local after 20 s); ACM serial as the fallback signal
+   local i ifc ll; PHONE_IP=$PHONE_IP4
+   for ((i = 0; i < 90; i++)); do
+-    ping -c1 -t1 "$PHONE_IP4" >/dev/null 2>&1 && { pass "NCM: $PHONE_IP answers"; return 0; }
++    ping -c1 -W1 "$PHONE_IP4" >/dev/null 2>&1 && { pass "NCM: $PHONE_IP answers"; return 0; }
++    # Linux: without NetworkManager/networkd the new USB interface stays down (no lease, not even a link-local address)
++    if (( i == 10 )) && ifc=$(ncm_if) && [ -n "$ifc" ] && ! ip -4 -o addr show dev "$ifc" 2>/dev/null | grep -q 'inet '; then
++      info "the phone's USB network is $ifc, with no IPv4 address here: in another terminal run linux/host/usbnet-up.sh $ifc"
++    fi
+     if (( i >= 10 )) && ifc=$(ncm_if) && [ -n "$ifc" ] && ll=$(ll_phone "$ifc") && [ -n "$ll" ]; then
+       PHONE_IP=$ll
+-      pass "NCM: $PHONE_IP answers (IPv6 link-local: the Mac has no lease on $ifc; 'sudo ipconfig set $ifc DHCP' fixes that)"
++      pass "NCM: $PHONE_IP answers (IPv6 link-local: no IPv4 lease on $ifc; renew it: 'nmcli device connect $ifc' or 'sudo networkctl renew $ifc')"
+       return 0
+     fi
+     sleep 2
+   done
+-  ls /dev/cu.usbmodem* >/dev/null 2>&1 && { info "no NCM, but a USB serial port exists: $(ls /dev/cu.usbmodem*) (screen it)"; return 1; }
++  local acm; acm=$(acm_ports | paste -sd' ' -)
++  [[ -n $acm ]] && { info "no NCM, but a USB serial port exists: $acm (screen it)"; return 1; }
+   return 1
+ }
+ linux_probe() {  # $1 = tag; collect evidence over telnet, then send the phone to fastboot
+@@ -182,7 +205,7 @@
+   STAGE preflight "images + tools"
+   for t in fastboot adb nc python3; do command -v "$t" >/dev/null || die "missing tool $t"; done
+   [[ -n "$DUMP" ]] || die "no partition dump for $S in vegas-freedom/backups/ (phone.sh backup first)"
+-  [[ "$(shasum -a 256 "$UNLOCK_LK" | cut -d' ' -f1)" == "$UNLOCK_LK_SHA" ]] || die "unlock lk missing or not 914acfce (linux/README.md)"
++  [[ "$(sha256sum "$UNLOCK_LK" | cut -d' ' -f1)" == "$UNLOCK_LK_SHA" ]] || die "unlock lk missing or not 914acfce (linux/README.md)"
+   python3 "$ROOT/linux/tools/checkimg.py" init_boot "$IMG_PROBE" --differ "$W/stock/init_boot.img" || die "probe image"
+   python3 "$ROOT/linux/tools/checkimg.py" boot "$IMG_4A" --differ "$STOCK_BOOT" || die "4a image"
+   [[ -f "$IMG_4B" ]] && { python3 "$ROOT/linux/tools/checkimg.py" boot "$IMG_4B" --differ "$STOCK_BOOT" || die "4b image"; } \
+@@ -201,8 +224,8 @@
+   for p in nvram nvdata protect1 protect2 persist prodpersist seccfg cid utags hw sp dram_para efuse proinfo \
+            lk_a misc vbmeta_a boot_a init_boot_a vendor_boot_a dtbo_a preloader_a preloader_b; do
+     [[ -f "$DUMP/$p.img" ]] || { info "no $p.img in dump"; continue; }
+-    want=$(shasum -a 256 "$DUMP/$p.img" | cut -d' ' -f1)
+-    got=$(part_sha "$p" "$(stat -f%z "$DUMP/$p.img")")
++    want=$(sha256sum "$DUMP/$p.img" | cut -d' ' -f1)
++    got=$(part_sha "$p" "$(stat -c %s "$DUMP/$p.img")")
+     if [[ "$want" == "$got" ]]; then pass "$p matches dump"; else info "[DIFF] $p live=${got:0:12} dump=${want:0:12}"; bad=$((bad+1)); fi
+   done
+   misc_snapshot locked
+@@ -249,7 +272,7 @@
+   STAGE retail-lk "lk_a <- route D retail lk (carrier=retus) + erase userdata/metadata: no Tracfone activation, offline setup"
+   # Community "Variant 2" (docs/community-notes.md: unlock -> flash retus lk; P2 #65 on 4 phones, #31/#161). The unlock
+   # state lives in seccfg, not lk; the retus lk drops the unlock-serial check, which only matters for a re-unlock after relock.
+-  [[ "$(shasum -a 256 "$RETAIL_LK" | cut -d' ' -f1)" == "$RETAIL_LK_SHA" ]] || die "retail lk hash mismatch"
++  [[ "$(sha256sum "$RETAIL_LK" | cut -d' ' -f1)" == "$RETAIL_LK_SHA" ]] || die "retail lk hash mismatch"
+   to_fastboot
+   gate_fastboot flashing_unlocked
+   [[ "$FB_SLOT" == a ]] || die "slot $FB_SLOT"
+@@ -267,7 +290,7 @@
+ st_setup() {
+   STAGE setup "first boot OFFLINE, OTA off, IMEI check"
+   in_fastboot && fastboot -s "$S" reboot >/dev/null 2>&1 || true
+-  manual "No SIM, Wi-Fi OFF. Finish setup offline (retail lk: no activation page), enable Developer options + USB debugging, accept the Mac's key" || true
++  manual "No SIM, Wi-Fi OFF. Finish setup offline (retail lk: no activation page), enable Developer options + USB debugging, accept this computer's key" || true
+   wait_setup 3600 || die "setup not completed"
+   "$ROOT/scripts/phone.sh" offline "$S" || true
+   "$ROOT/scripts/phone.sh" ota-off "$S" || die "ota-off failed"
+@@ -395,7 +418,7 @@
+   mkdir -p "$P2/nvram"
+   local f; for f in $(rsh 'ls /mnt/vendor/nvdata/APCFG/APRDEB 2>/dev/null' | grep -i wifi); do
+     adb -s "$S" exec-out "cat /mnt/vendor/nvdata/APCFG/APRDEB/$f" > "$P2/nvram/$f"; done
+-  (cd "$P2/nvram" && shasum -a 256 * > SHA256SUMS 2>/dev/null) || true
++  (cd "$P2/nvram" && sha256sum * > SHA256SUMS 2>/dev/null) || true
+   # battery, charger, thermal
+   rsh 'for d in /sys/class/power_supply/*; do echo "== $d"; for f in $d/*; do [ -f $f ] && [ -r $f ] && echo "$(basename $f)=$(cat $f 2>/dev/null | head -c 200)"; done; done' > "$P2/power_supply.txt" || true
+   rsh 'ls -ld /proc/mtk_battery_cmd /proc/mtk_battery* /sys/devices/platform/*charger* /sys/class/power_supply/*/device/driver 2>/dev/null; for f in /proc/mtk_battery_cmd/*; do echo "== $f"; cat $f 2>/dev/null | head -20; done' > "$P2/mtk_battery_cmd.txt" || true
+@@ -434,13 +457,13 @@
+ super_head() {  # $1 = tag: back up the LP metadata head of super from Android root, check it parses
+   adb -s "$S" exec-out "dd if=/dev/block/by-name/super bs=1048576 count=1 2>/dev/null" > "$P2/super_head_$1.bin"
+   python3 "$ROOT/linux/tools/lptool.py" check "$P2/super_head_$1.bin" >/dev/null || die "super head ($1) fails checksums"
+-  shasum -a 256 "$P2/super_head_$1.bin" | tee -a "$P2/super_heads.sha256"
++  sha256sum "$P2/super_head_$1.bin" | tee -a "$P2/super_heads.sha256"
+ }
+ lp_verify() {  # $1 = head tag: linux = LP_BYTES of linear extents, no overlaps, all new space
+   local h="$P2/super_head_$1.bin" t="$P2/linux_extents.txt"
+   python3 "$ROOT/linux/tools/lptool.py" overlap "$h" || die "extent overlap in super metadata"
+   python3 "$ROOT/linux/tools/lptool.py" map "$h" "$LP_NAME" > "$t" || die "$LP_NAME not mappable"
+-  local total; total=$(awk '{s+=$2} END{print s*512}' "$t")
++  local total; total=$(awk '{s+=$2} END{printf "%.0f\n", s*512}' "$t")
+   (( total == LP_BYTES )) || die "$LP_NAME is $total B, want $LP_BYTES"
+   pass "$LP_NAME: $(wc -l < "$t" | tr -d ' ') linear extents, $total B, no overlaps (dm table in $t)"
+ }
+@@ -496,8 +519,8 @@
+   LC_ALL=C grep -aq 'Kernel panic' "$P2/pstore_$1.txt" && die "the $1 boot ended in a kernel panic (full log: $P2/pstore_$1.txt)" || true
+ }
+ live_matches() {  # $1 = partition, $2 = image: the live partition starts with the image's bytes
+-  local n; n=$(stat -f%z "$2")
+-  [[ "$(rsh "head -c $n /dev/block/by-name/$1 | sha256sum" | cut -c1-64)" == "$(shasum -a 256 "$2" | cut -c1-64)" ]]
++  local n; n=$(stat -c %s "$2")
++  [[ "$(rsh "head -c $n /dev/block/by-name/$1 | sha256sum" | cut -c1-64)" == "$(sha256sum "$2" | cut -c1-64)" ]]
+ }
+ reboot_android() {  # $1 = why
+   adb -s "$S" reboot; sleep 8; wait_boot 300 || fail_boot "no Android after reboot ($1)" chooser-off; good_boot
+@@ -591,7 +614,7 @@
+ st_rootfs_flash() {
+   STAGE rootfs-flash "fastbootd: flash linux <- Debian trixie ext4 (sparse)"
+   [[ -f "$DEB_SIMG" ]] || die "missing $DEB_SIMG (linux/debian/build.sh)"
+-  [[ "$(xxd -p -l 4 "$DEB_SIMG")" == 3aff26ed ]] || die "$DEB_SIMG is not an Android sparse image"
++  [[ "$(od -An -tx1 -N4 "$DEB_SIMG" | tr -d ' \n')" == 3aff26ed ]] || die "$DEB_SIMG is not an Android sparse image"
+   [[ "$(cat "$W/debian/debian.serial" 2>/dev/null)" == "$S" ]] \
+     || die "$DEB_SIMG was built for '$(cat "$W/debian/debian.serial" 2>/dev/null)', not $S (VEGAS_SERIAL=$S linux/debian/build.sh)"
+   # the rescue root holds the only copy init.linux reads of the main root's anchor/uuid: never flash one without it
+@@ -606,7 +629,7 @@
+   [[ "$(fbv "is-logical:$LP_NAME")" == yes ]] || die "$LP_NAME is not logical"
+   confirm "FLASH $S" "fastbootd flash $LP_NAME <- $(basename "$DEB_SIMG") ($(du -h "$DEB_SIMG" | cut -f1) sparse)"
+   fastboot -s "$S" flash "$LP_NAME" "$DEB_SIMG" || die "flash $LP_NAME failed"
+-  echo "$(date '+%F %T') $LP_NAME $(shasum -a 256 "$DEB_SIMG" | cut -c1-16) debian" >> "$L/flashes.txt"
++  echo "$(date '+%F %T') $LP_NAME $(sha256sum "$DEB_SIMG" | cut -c1-16) debian" >> "$L/flashes.txt"
+   fastboot -s "$S" reboot >/dev/null 2>&1 || true
+   wait_boot 300 || fail_boot "no Android after rootfs flash" lp-delete
+   good_boot; is_root || die "no root"
+@@ -669,13 +692,13 @@
+   for p in fuelgauged wlan_assistant wmt_launcher; do rsh "cat /proc/\$(pidof $p)/maps" | awk '{print $6}' | grep '^/' >> "$d/maps.txt" || true; done
+   sort -u "$d/maps.txt" | grep -E '^/apex/|^/system/lib64/' > "$rt/files.txt"
+   while read -r f; do mkdir -p "$rt$(dirname "$f")"; rcat "$f" > "$rt$f"
+-    [[ "$(head -c4 "$rt$f" | xxd -p)" == 7f454c46 ]] || die "copy of $f is not an ELF (read failed?)"; done < "$rt/files.txt"
++    [[ "$(head -c4 "$rt$f" | od -An -tx1 | tr -d ' \n')" == 7f454c46 ]] || die "copy of $f is not an ELF (read failed?)"; done < "$rt/files.txt"
+   chmod 755 "$rt/apex/com.android.runtime/bin/linker64"
+   adb -s "$S" exec-out "cat /linkerconfig/ld.config.txt" > "$rt/ld.config.android.txt"
+   # gauge state (nvcfg/fg) and Wi-Fi NVRAM: COPIES, read-only. Debian uses these copies, never the NV partitions.
+   for f in $(rsh 'ls /mnt/vendor/nvcfg/fg/'); do rcat "/mnt/vendor/nvcfg/fg/$f" > "$d/nvcfg_fg/$f"; done
+   for f in WIFI WIFI_CUSTOM WIFI_VEGAS; do rcat "/mnt/vendor/nvdata/APCFG/APRDEB/$f" > "$d/nvram/$f"; done
+-  (cd "$d/nvram" && shasum -a 256 WIFI* > SHA256SUMS)
++  (cd "$d/nvram" && sha256sum WIFI* > SHA256SUMS)
+   rsh 'for f in /sys/module/qpnp_adaptive_charge/parameters/* /proc/mtk_battery_cmd/*; do echo "$f=$(cat $f)"; done' > "$d/charge_nodes.txt" || true
+   info "Moto cap (charging_upper_limit): $(ash content query --uri content://com.motorola.batteryconfiguration/config | grep -oE 'charging_upper_limit=-?[0-9]+' || echo unknown)"
+   pass "runtime closure: $(wc -l < "$rt/files.txt") files in $rt; gauge state: $(ls "$d/nvcfg_fg" | paste -sd' ' -)"
+@@ -696,7 +719,7 @@
+   [[ "$(stage_status android-capture 2>/dev/null)" == done ]] || die "run android-capture first (it needs root, which state E removes)"
+   need_bootok
+   in_adb || die "start from Android"
+-  local esha; esha=$(shasum -a 256 "$IMG_CHOOSER_E" | cut -c1-16)
++  local esha; esha=$(sha256sum "$IMG_CHOOSER_E" | cut -c1-16)
+   if ! is_root && [[ "$(grep ' init_boot_a ' "$L/flashes.txt" 2>/dev/null | tail -1 | awk '{print $4}')" == "$esha" ]]; then
+     info "unrooted and the last init_boot_a flash was this E image ($esha): no flash (state-e-check verifies it from Debian)"
+   else
+@@ -718,10 +741,10 @@
+   wait_linux_usb || { wait_boot 900 && { good_boot; die "Debian not reached (key missed?); rerun --only state-e-check"; }; fail_boot "neither Debian nor Android" root-on; }
+   local i; for i in $(seq 1 100); do ssh_deb true 2>/dev/null && break; sleep 3; done   # ~5 min: sshd may start late (Wi-Fi, first boot)
+   ssh_deb true || die "no SSH to Debian"
+-  local n; n=$(stat -f%z "$IMG_CHOOSER_E")
++  local n; n=$(stat -c %s "$IMG_CHOOSER_E")
+   # by-PARTNAME lookup; every access below is a read
+   local pdev='pdev() { for u in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$u" && echo /dev/$(basename $(dirname $u)); done; true; }'
+-  [[ "$(ssh_deb "$pdev; head -c $n \$(pdev init_boot_a) | sha256sum" | cut -c1-64)" == "$(shasum -a 256 "$IMG_CHOOSER_E" | cut -c1-64)" ]] \
++  [[ "$(ssh_deb "$pdev; head -c $n \$(pdev init_boot_a) | sha256sum" | cut -c1-64)" == "$(sha256sum "$IMG_CHOOSER_E" | cut -c1-64)" ]] \
+     && pass "init_boot_a holds the state-E chooser" || die "init_boot_a does not match $IMG_CHOOSER_E"
+   ssh_deb "$pdev; dd if=\$(pdev misc) bs=4096 count=1 2>/dev/null" > "$L/misc_state_e.img"
+   python3 "$ROOT/linux/tools/bootctrl.py" "$L/misc_state_e.img" | tee -a "$L/bootctrl.txt"
+@@ -778,7 +801,7 @@
+ DD_DIR=/data/vegas; POC_DIR=/data/vegas-poc; DD="$L/datadisk"
+ DEB_PDEV='pdev() { for u in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$u" && echo /dev/$(basename $(dirname $u)); done; true; }'
+ vd_push() {   # the same static binary runs in Android, the initramfs and Debian
+-  [[ -x "$VD_LOCAL" ]] || die "missing $VD_LOCAL (orb -m vegas-kbuild aarch64-linux-gnu-gcc -static -Os -o linux/work/vegasdisk linux/tools/vegasdisk.c)"
++  [[ -x "$VD_LOCAL" ]] || die "missing $VD_LOCAL (aarch64-linux-gnu-gcc -static -Os -o linux/work/vegasdisk linux/tools/vegasdisk.c)"
+   adb -s "$S" push "$VD_LOCAL" "$VD_PHONE" >/dev/null || die "push vegasdisk"
+   rsh "chmod 755 $VD_PHONE"
+ }
+@@ -815,7 +838,7 @@
+   vd_android "verify $POC_DIR" >/dev/null
+   local n=$((8 << 20)) s1 s2
+   head -c $n /dev/urandom > "$DD/pat1"; head -c $n /dev/urandom > "$DD/pat2"
+-  s1=$(shasum -a 256 < "$DD/pat1" | cut -c1-64); s2=$(shasum -a 256 < "$DD/pat2" | cut -c1-64)
++  s1=$(sha256sum < "$DD/pat1" | cut -c1-64); s2=$(sha256sum < "$DD/pat2" | cut -c1-64)
+   adb -s "$S" push "$DD/pat1" /data/local/tmp/vd_pat1 >/dev/null
+   vd_android "map /dev/block/by-name/userdata $VD_ANCHOR $VD_UUID vdpoc" >/dev/null
+   rsh "dd if=/data/local/tmp/vd_pat1 of=/dev/mapper/vdpoc bs=1048576 conv=fsync 2>&1 | tail -1"
+@@ -931,7 +954,7 @@
+   STAGE deb-update "copy linux/debian/overlay + the property shim into the running Debian; daemon-reload"
+   ssh_deb true 2>/dev/null || { in_adb || die "start from Android or a running Debian"; deb_up "deb-update: Debian boot"; }
+   local troot; troot=$(ssh_deb 'findmnt -n -o SOURCE /'); info "target root: $troot"
+-  COPYFILE_DISABLE=1 tar -C "$ROOT/linux/debian/overlay" --no-mac-metadata --exclude ./etc/fstab \
++  tar -C "$ROOT/linux/debian/overlay" --exclude ./etc/fstab \
+       --exclude __pycache__ --exclude '*.pyc' -cf - . \
+     | ssh_deb 'tar -C / --no-same-owner -xf - 2>&1 | grep -v "Ignoring unknown extended header" || true'
+   [[ -s "$W/propshim/libpropshim.so" ]] && ssh_deb 'install -D -m 644 /dev/stdin /odm/lib64/libpropshim.so' < "$W/propshim/libpropshim.so"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/phone.sh gpower26-cluster-linux/scripts/phone.sh
+--- gpower26-cluster-pub/scripts/phone.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/phone.sh	2026-11-26 18:01:22.590067676 -0800
+@@ -434,7 +434,7 @@
+     [[ -n "$f" ]] || continue
+     if a pm list packages | grep -qx "package:$pkg"; then echo "  ok   $pkg (installed)"; continue; fi
+     [[ -f "$ROOT/tools/apps/$f" ]] || { bad "missing tools/apps/$f (see tools/apps/README.md)"; continue; }
+-    got=$(shasum -a 256 "$ROOT/tools/apps/$f" | awk '{print $1}')
++    got=$(sha256sum "$ROOT/tools/apps/$f" | awk '{print $1}')
+     [[ "$got" == "$want" ]] || { bad "$f sha256 mismatch ($got) — not installing"; continue; }
+     adb -s "$S" install -r "$ROOT/tools/apps/$f" </dev/null >/dev/null 2>&1 && a pm list packages | grep -qx "package:$pkg" \
+       && echo "  inst $pkg" || bad "install failed: $pkg"
+@@ -470,11 +470,11 @@
+ 
+ # Empty home screen: delete every desktop/hotseat/folder item and widget from the launcher DB, and stop the
+ # launcher adding icons for newly installed apps. Apps stay in the drawer. Needs root adb. A copy of the old DB
+-# is kept in logs/. The DB is edited on the Mac (sqlite3); this phone has no sqlite3.
++# is kept in logs/. The DB is edited on this computer (sqlite3); this phone has no sqlite3.
+ cmd_home_clear() {
+   hdr "home-clear ($S)"
+   [[ "$(a id)" == *uid=0* ]] || { bad "needs root adb"; return 1; }
+-  command -v sqlite3 >/dev/null || { bad "sqlite3 not found on the Mac"; return 1; }
++  command -v sqlite3 >/dev/null || { bad "sqlite3 not found on this computer (sudo apt install sqlite3)"; return 1; }
+   local D="/data/data/$LAUNCHER_PKG" w; w=$(mktemp -d)
+   local own; own=$(a stat -c %u:%g "$D")
+   a am force-stop "$LAUNCHER_PKG"
+@@ -643,7 +643,7 @@
+     warn "live partition(s) failed verify (expected): $bad_parts — recording point-in-time snapshots"
+     for p in $bad_parts; do
+       adb -s "$S" exec-out "su -c 'dd if=/dev/block/by-name/$p bs=4M 2>/dev/null'" > "$dir/$p.img" 2>/dev/null || { bad "re-dump $p failed"; return 1; }
+-      local h; h=$(shasum -a 256 "$dir/$p.img" | awk '{print $1}')
++      local h; h=$(sha256sum "$dir/$p.img" | awk '{print $1}')
+       grep -qw "$p.img" "$dir/SHA256SUMS" || echo "$h  $p.img" >> "$dir/SHA256SUMS"
+     done
+     { echo "Live partitions snapshotted after verify-fail (changing during read): $bad_parts"; } >> "$dir/NOTES.txt"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/root_toggle.sh gpower26-cluster-linux/scripts/root_toggle.sh
+--- gpower26-cluster-pub/scripts/root_toggle.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/root_toggle.sh	2026-11-26 18:01:22.590194726 -0800
+@@ -28,7 +28,7 @@
+ BUILD=$(sh getprop ro.build.display.id | grep -oE 'W1WEOS[0-9.-]+' | head -1)
+ STOCK="$ROOT/backups/${S}_${BUILD}_init_boot_a.stock.img"
+ KSU="$ROOT/backups/${S}_${BUILD}_init_boot_ksu.img"
+-sha(){ shasum -a 256 "$1" | cut -c1-16; }
++sha(){ sha256sum "$1" | cut -c1-16; }
+ 
+ echo "== preconditions ($S, $BUILD, mode=$MODE) =="
+ [ -n "$BUILD" ] || { echo "cannot read build"; exit 1; }
+@@ -43,7 +43,7 @@
+ if [ "$MODE" = unroot ]; then IMG="$STOCK"; [ $IS_ROOT = 1 ] || echo "  note: phone is already unrooted (adb is not root)"
+ else IMG="$KSU"; [ $IS_ROOT = 0 ] || echo "  note: phone is already rooted"; fi
+ if [ $IS_ROOT = 1 ]; then
+-  live=$(sh "head -c $(stat -f %z "$IMG") /dev/block/by-name/init_boot_a | sha256sum" | cut -c1-16)
++  live=$(sh "head -c $(stat -c %s "$IMG") /dev/block/by-name/init_boot_a | sha256sum" | cut -c1-16)
+   echo "  live init_boot_a: $live  (stock $(sha "$STOCK"), ksu $(sha "$KSU"))"
+ fi
+ echo "  would flash init_boot_a <- $(basename "$IMG") ($(sha "$IMG"))"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/route_d.sh gpower26-cluster-linux/scripts/route_d.sh
+--- gpower26-cluster-pub/scripts/route_d.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/route_d.sh	2026-11-26 18:01:22.590269197 -0800
+@@ -51,17 +51,17 @@
+ 
+ PH="$ROOT/scripts/phone.sh"
+ slot() { local s; s=$(gprop ro.boot.slot_suffix 2>/dev/null); echo "${s#_}"; }
+-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
++img_sha() { sha256sum "$1" | awk '{print $1}'; }
+ 
+ # ---------------- stages ----------------
+ st_preflight() {
+   STAGE preflight "files + tools"
+-  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | shasum -a 256 -c -) \
++  (cd "$ROOT/tools/locked" && grep -E ' (lk-moto2026|md1img-unlock)\.img$' SHA256SUMS | sha256sum -c -) \
+     || die "tools/locked images missing or hash mismatch (see tools/locked/README.md)"
+   ls "$ROOT"/tools/root-apks/KernelSU_v3.3.1_*.apk "$ROOT"/tools/root-apks/DFRoot_*.apk >/dev/null 2>&1 \
+     || die "tools/root-apks/ not populated (KernelSU + DFRoot; see its README)"
+   [[ -x "$ROOT/.venv/bin/python" ]] || die ".venv missing (uia.py needs it)"
+-  command -v sqlite3 >/dev/null || die "sqlite3 missing on the Mac (home-clear)"
++  command -v sqlite3 >/dev/null || die "sqlite3 missing on this computer (sudo apt install sqlite3; home-clear)"
+   in_adb || in_fastboot || die "$S not attached (boot it into fastboot: hold Vol-down while powering on)"
+   STAGE_DONE
+ }
+@@ -142,12 +142,12 @@
+   STAGE verify-flash "read back lk$( ((MODEM)) && echo ' + modem') from the live partitions"
+   is_root || die "needs root (run stage root)"
+   local s n want got full; s=$(slot)
+-  n=$(stat -f %z "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
++  n=$(stat -c %s "$LK_IMG"); want=$(img_sha "$LK_IMG"); got=$(part_sha "lk_$s" "$n")
+   [[ "$got" == "$want" ]] || die "lk_$s first $n B = $got (want $want)"
+   full=$(rsh "sha256sum /dev/block/by-name/lk_$s" | awk '{print $1}')
+   pass "lk_$s = lk-moto2026.img; full partition ${full:0:12}… $([[ $full == "$LK_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"
+   if ((MODEM)); then
+-    n=$(stat -f %z "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
++    n=$(stat -c %s "$MD_IMG"); want=$(img_sha "$MD_IMG"); got=$(part_sha "md1img_$s" "$n")
+     [[ "$got" == "$want" ]] || die "md1img_$s first $n B = $got (want $want)"
+     full=$(rsh "sha256sum /dev/block/by-name/md1img_$s" | awk '{print $1}')
+     pass "md1img_$s = md1img-unlock.img; full ${full:0:12}… $([[ $full == "$MD_FULL_P2" ]] && echo '(= P2 #65)' || echo '(differs from P2 #65 value)')"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/scripts/upgrade.sh gpower26-cluster-linux/scripts/upgrade.sh
+--- gpower26-cluster-pub/scripts/upgrade.sh	2026-11-24 08:11:52.862148048 -0800
++++ gpower26-cluster-linux/scripts/upgrade.sh	2026-11-26 18:01:22.590356401 -0800
+@@ -50,7 +50,7 @@
+ echo "######## upgrade $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-} auto=$FARM_AUTO"
+ 
+ WORK="$ROOT/logs/$S/fw42-extract"   # firmware is unzipped here (logs/ is gitignored); removed on success
+-img_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
++img_sha() { sha256sum "$1" | awk '{print $1}'; }
+ 
+ # Parse Motorola's flashfile.xml into the filtered, ordered command list. Emits one line per executed step:
+ #   flash <partition> <filename>   |   erase <partition>
+@@ -84,7 +84,7 @@
+   [[ -f "$FW_42_ZIP" ]] || die "missing -4-2 firmware zip $FW_42_ZIP"
+   if ((FW_HASH)); then
+     info "hashing the 5.7 GB -4-2 firmware (pass --no-fw-hash to skip)…"
+-    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_42_ZIP")\$" SHA256SUMS | shasum -a 256 -c -) \
++    (cd "$ROOT/tools/locked" && grep -E "  $(basename "$FW_42_ZIP")\$" SHA256SUMS | sha256sum -c -) \
+       || die "-4-2 firmware hash mismatch (see tools/locked/SHA256SUMS)"
+   else
+     info "skipping -4-2 firmware hash (--no-fw-hash)"
+diff -ruN -x .git -x LINUX-PORT.patch gpower26-cluster-pub/tests/ui-seed/tests/run.sh gpower26-cluster-linux/tests/ui-seed/tests/run.sh
+--- gpower26-cluster-pub/tests/ui-seed/tests/run.sh	2026-11-24 08:11:52.865790603 -0800
++++ gpower26-cluster-linux/tests/ui-seed/tests/run.sh	2026-11-26 18:01:22.590433016 -0800
+@@ -1,3 +1,3 @@
+ #!/bin/sh
+ # run the vegas-home / vegas-net tests in the trixie VM
+-cd "$(dirname "$0")" && orb -m vegas-deb sh -c "cd '$PWD' && python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto $* 2>&1"
++cd "$(dirname "$0")" && ../../../linux/host/vegas-deb.sh run sh -c "cd '$PWD' && python3 -m pytest -q -p no:cacheprovider -o asyncio_mode=auto $* 2>&1"

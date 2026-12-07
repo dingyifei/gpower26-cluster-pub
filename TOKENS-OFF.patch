@@ -1,0 +1,81 @@
+diff -ruN a2/CLAUDE.md b/CLAUDE.md
+--- a/CLAUDE.md	2026-11-27 07:05:35.464001185 -0800
++++ b/CLAUDE.md	2026-11-27 07:05:35.450628598 -0800
+@@ -26,8 +26,11 @@
+    phone is reported as untested.
+ 2. **Never weaken a safety gate.** Destructive steps need a typed token (`FLASH <serial>`, `ERASE <serial>`,
+    `DOWNGRADE <serial>`, `FLASHFW <serial>`). In `--auto` mode the tokens are pre-supplied with `--confirm`; pass them
+-   only on the owner's explicit go-ahead for that phone. `pick_serial` refuses to guess when more than one phone is
+-   attached. The identity and build gates (`gate_fastboot`, `gate_android`) stay as strict as they are.
++   only on the owner's explicit go-ahead for that phone. **In this copy the owner turned typed tokens off by default
++   (2026-11-27):** `confirm` in `scripts/lib.sh` accepts a token carrying the serial the script was started on, and
++   `VEGAS_ASK=1` brings the prompt back; keep it that way unless the owner says otherwise. `pick_serial` refuses to
++   guess when more than one phone is attached. The identity and build gates (`gate_fastboot`, `gate_android`) stay as
++   strict as they are.
+ 3. **Never write the NV partitions or `/metadata`**: `nvram`, `nvdata`, `nvcfg`, `protect1`, `protect2`, `persist`,
+    `proinfo`, `seccfg`, `efuse`, and never `preloader` or `gpt`. Work on per-phone copies only. The modem is started
+    only in an issue that says so and with the owner's go-ahead.
+diff -ruN a2/scripts/lib.sh b/scripts/lib.sh
+--- a/scripts/lib.sh	2026-11-27 07:05:35.493551316 -0800
++++ b/scripts/lib.sh	2026-11-27 07:05:35.478487692 -0800
+@@ -101,13 +101,23 @@
+ # FARM_CONFIRM (newline-separated, from --confirm "<token>", given only on the human's explicit go-ahead);
+ # manual steps return immediately and the caller polls for the condition instead.
+ FARM_AUTO="${FARM_AUTO:-0}"; FARM_CONFIRM="${FARM_CONFIRM:-}"
+-# confirm <token> <text>: the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
++# Typed tokens are OFF by default in this copy (the owner's choice, 2026-11-27): a token for the phone being run
++# ("<KIND> $S": FLASH, UNLOCK, ERASE, DOWNGRADE, FLASHFW, UPGRADE with the serial the script was started on) is
++# accepted by itself and logged as "::confirmed ... (auto)". VEGAS_ASK=1 brings the typed prompt back. Unchanged:
++# a token without this phone's serial is still typed, and --auto mode (FARM_AUTO=1) still needs --confirm.
++VEGAS_ASK="${VEGAS_ASK:-0}"
++# confirm <token> <text>: with VEGAS_ASK=1, the user must type <token> exactly (e.g. "FLASH ZL8...", "ERASE").
+ confirm() {
+   local token="$1"; shift
+   if [[ "$FARM_AUTO" == 1 ]]; then
+     grep -qxF "$token" <<<"$FARM_CONFIRM" || die "auto mode: '$token' was not pre-confirmed (pass --confirm \"$token\")"
+     printf '::confirmed %s|%s (pre-supplied)\n' "$token" "$*"; return 0
+   fi
++  if [[ "$VEGAS_ASK" != 1 && -n "${S:-}" && "$token" == *" $S" ]]; then
++    printf '::confirmed %s|%s (auto)\n' "$token" "$*"
++    printf '>>> %s\n>>> %s: confirmed by default (VEGAS_ASK=1 asks to type it)\n' "$*" "$token"
++    return 0
++  fi
+   printf '::confirm %s|%s\n' "$token" "$*"
+   printf '>>> %s\n>>> type exactly: %s\n' "$*" "$token"
+   local ans; IFS= read -r ans || die "no input (stdin closed) at confirm '$token'"
+diff -ruN a2/scripts/linux_b.sh b/scripts/linux_b.sh
+--- a/scripts/linux_b.sh	2026-11-27 07:05:35.521643449 -0800
++++ b/scripts/linux_b.sh	2026-11-27 07:05:35.508644396 -0800
+@@ -3,8 +3,9 @@
+ # Linux initramfs gives a USB shell on it". Plan: linux/README.md; research: docs/linux-on-vegas.md (sec. 3.4, 6, 7.2).
+ #
+ #   scripts/linux_b.sh <serial> [--from STAGE | --only STAGE] [--list] [--confirm "FLASH <serial>"]...
+-#   --confirm TOKEN answers that typed token's prompts by itself (the owner's go-ahead for this phone). Only
+-#   "FLASH <serial>" or "UNLOCK <serial>" for the phone being run; without it every token is typed as before.
++#   Typed tokens are off by default (scripts/lib.sh): this phone's FLASH/UNLOCK tokens are accepted by themselves.
++#   VEGAS_ASK=1 asks for them again; then --confirm TOKEN answers that token's prompts ("FLASH <serial>" or
++#   "UNLOCK <serial>" for the phone being run only).
+ #
+ # The unit leaves end state D for good (unlocking is one-way under the report's rules); list it in farm-exclude.txt.
+ # Writes, each behind a typed token:  UNLOCK <serial>  (lk + oem unlock, wipes data)   FLASH <serial>  (boot_a/init_boot_a)
+@@ -113,6 +114,7 @@
+ exec > >(tee -a "$ROOT/logs/$S/linux_b.log") 2>&1
+ echo "######## linux_b $S $(date '+%F %T') from=${FROM:-start} only=${ONLY:-}"
+ [[ -n "$PRE_CONFIRM" ]] && echo "  pre-confirmed with --confirm: $(grep . <<<"$PRE_CONFIRM" | paste -sd',' -)"
++[[ "$VEGAS_ASK" == 1 ]] && echo "  typed tokens: on (VEGAS_ASK=1)" || echo "  typed tokens: off, FLASH/UNLOCK $S confirmed by default (VEGAS_ASK=1 asks)"
+ 
+ W="$ROOT/linux/work"
+ DUMP=$(ls -d "$ROOT"/vegas-freedom/backups/stock_*_"$S" 2>/dev/null | tail -1)
+diff -ruN a2/scripts/route_d.sh b/scripts/route_d.sh
+--- a/scripts/route_d.sh	2026-11-27 07:05:35.548571518 -0800
++++ b/scripts/route_d.sh	2026-11-27 07:05:35.534257677 -0800
+@@ -13,7 +13,8 @@
+ # A fresh phone needs NO setup before the flash: power it on holding Vol-down (fastboot) and plug it in.
+ # Build gate: route D flashes the -4-2 `lk-moto2026.img`, so it accepts only build 36.48-22-3-3 base or -4-2. A phone
+ # newer than -4-2 (e.g. the -4-3 of #7/#8) is refused at gate-fastboot with a hint to run scripts/downgrade.sh first.
+-# Human steps (prompted): typed FLASH/ERASE confirms, the offline setup wizard + USB debugging, an optional SIM test.
++# Human steps (prompted): typed FLASH/ERASE confirms (only with VEGAS_ASK=1: off by default, scripts/lib.sh), the
++# offline setup wizard + USB debugging, an optional SIM test.
+ # Progress: logs/<serial>/stages.json; output also in logs/<serial>/route_d.log. Re-run with --from to resume.
+ # Phone #1 was converted from A to D on 2026-11-18 (relocked with `fastboot flashing lock`).
+ set -Eeuo pipefail

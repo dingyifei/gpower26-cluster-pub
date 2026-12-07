@@ -130,6 +130,15 @@ orb -m vegas-deb sudo VEGAS_SERIAL=<serial> bash linux/debian/build.sh "$(cat ~/
   `logs/<serial>/linux_b/p2/capture2/`. Both come from `--only android-capture`, which needs root.
 
 **Using it:**
+- **Boot Debian with no key** (chooser from 2026-11-27 on, `LINUX.md` fix 6): `adb -s <serial> reboot vegas-debian`
+  from the computer, `reboot vegas-debian` as root on Android, or `reboot-debian` in Debian. It works for one boot
+  only; a plain reboot boots Android. `reboot-rescue` uses the same command.
+- **Power-off from Debian, then Power** (chooser from 2026-11-28 on, `LINUX.md` fix 8): Debian again. At a
+  `systemctl poweroff` (also `poweroff` and the touch UI's Power off), `vegas-poweroff-flag.service` leaves a flag on
+  the rescue root. At each power-on the chooser starts `init.linux`, which boots Debian if the flag is there and
+  deletes it. With no flag, `init.linux` reboots and the chooser boots Android, so an Android power-on takes one extra
+  boot. `/usr/lib/vegas/poweroff-flag show|clear` shows or drops the flag. `poweroff -f` or a long press leaves no
+  flag.
 - **Boot Debian:** reboot, leave the keys alone during the orange warning, then tap Vol-up for about 5 s. Then run
   `ssh root@172.16.42.1`. If the Mac shows a 169.254.x address on the "vegas Debian" interface (it missed the
   DHCP lease), either run `sudo ipconfig set <enN> DHCP`, or use IPv6 link-local: `ping6 -c2 ff02::1%<enN>`, then
@@ -146,6 +155,9 @@ orb -m vegas-deb sudo VEGAS_SERIAL=<serial> bash linux/debian/build.sh "$(cat ~/
   - `vegas-wifi`: enabled (proven on #5 2026-11-23). It brings up connsys + `wlan0` after `ssh.service` (sshd never
     waits for it), then starts `wpa_supplicant@wlan0` if a network was written with `linux/tools/wifi-conf.sh <SSID>`
     (rerun it after a `rootfs-flash`). A failed run powers the radio off and stops the vendor daemons.
+    The Wi-Fi driver's log level comes from `/etc/vegas/wlan-dbglevel`, applied at the next boot (`LINUX.md` fix 7).
+    The default drops the driver's info lines. Remove the file for the driver's own default, about 11 `[wlan]` lines
+    a second in `dmesg`.
   - `nvguard`: refuses to start any vendor daemon if an NV path is not on Debian's own root.
 - **Read the previous boot's chooser log:** `/sys/fs/pstore/console-ramoops-0`, from Android (root) or Debian;
   `systemd-pstore` is masked.
